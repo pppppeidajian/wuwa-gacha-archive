@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0a1420">
+  <title>鸣潮抽卡记录器</title>
+  <link rel="icon" type="image/png" href="/assets/favicon.png">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="bg-decor" aria-hidden="true">
+    <span class="bg-orb bg-orb-a"></span>
+    <span class="bg-orb bg-orb-b"></span>
+    <span class="bg-ring bg-ring-a"></span>
+    <span class="bg-ring bg-ring-b"></span>
+    <span class="bg-feather">❧</span>
+  </div>
+  <div id="app" aria-live="off">
+    <div class="splash">
+      <div class="splash-logo"><img src="/assets/logo.png" alt="秧秧"></div>
+      <div class="splash-title">鸣潮抽卡记录器</div>
+      <div class="splash-sub">正在打开本地存档…</div>
+      <div class="spinner"></div>
+    </div>
+  </div>
+  <div id="modal-root"></div>
+  <div id="lightbox-root"></div>
+  <div id="toast-root" aria-live="polite" aria-atomic="false"></div>
+  <noscript>
+    <div class="noscript">需要启用 JavaScript 才能使用鸣潮抽卡记录器。</div>
+  </noscript>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
