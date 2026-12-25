@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import logging
 import math
@@ -384,9 +385,9 @@ def _load_reference_set(assets_dir: Path, character_source: str = "avatar") -> d
     对应新版鸣潮工坊“抽卡总结”页的卡片样式；武器仍用官方武器图标。视觉组仍
     采用头像图的 hash，保证与旧版截图和官方记录去重时分组一致。
     """
-    key = f"{assets_dir.resolve()}|{character_source}"
+    cache_key = f"{assets_dir.resolve()}|{character_source}"
     with _REF_LOCK:
-        cached = _REF_CACHE.get(key)
+        cached = _REF_CACHE.get(cache_key)
         if cached is not None:
             return cached
 
@@ -409,12 +410,17 @@ def _load_reference_set(assets_dir: Path, character_source: str = "avatar") -> d
     refs_by_kind: dict[str, list[dict]] = {"character": [], "weapon": []}
     map_by_id: dict[str, str] = {}
     map_by_name: dict[str, str] = {}
+    # 新版总结页的武器页脚注分辨率较低，只用 SIFT 容易把不同武器互相认错。
+    # 这里保留武器图标的灰度原图，供总结页做轮廓模板匹配。
+    weapon_icons: list[dict] = []
+    # 手动确认时按正式名称回填资源图片：每个名称只保留图鉴中的第一个五星条目。
+    manual_entries: dict[str, dict[str, dict]] = {"character": {}, "weapon": {}}
 
-    for kind, key, kind_label in (
+    for kind, catalog_key, kind_label in (
         ("character", "characters", "角色"),
         ("weapon", "weapons", "武器"),
     ):
-        for item in catalog.get(key, []):
+        for item in catalog.get(catalog_key, []):
             if int(item.get("quality") or 0) != 5:
                 continue
             rid = str(item.get("id") or "")
@@ -458,6 +464,23 @@ def _load_reference_set(assets_dir: Path, character_source: str = "avatar") -> d
                     _kp, des = sift.detectAndCompute(gray, None)
                     if des is not None and len(des):
                         descriptors.append(des)
+                # 武器图标同时保留轮廓模板来源；即使 SIFT 提不出特征，轮廓仍可能识别。
+                weapon_name = str(item.get("name") or "").strip()
+                if kind == "weapon" and weapon_name:
+                    weapon_icons.append(
+                        {
+                            "id": rid,
+                            "name": weapon_name,
+                            "group": group,
+                            "gray": cv2.cvtColor(processed, cv2.COLOR_BGR2GRAY),
+                        }
+                    )
+                official_name = str(item.get("name") or "").strip()
+                if official_name:
+                    manual_entries[kind].setdefault(
+                        official_name,
+                        {"id": rid, "name": official_name, "group": group},
+                    )
                 if not descriptors:
                     continue
             except Exception as exc:  # noqa: BLE001
@@ -482,6 +505,49 @@ def _load_reference_set(assets_dir: Path, character_source: str = "avatar") -> d
             if name:
                 map_by_name[name] = group
 
+    # 有些武器在总结页会显示武器投影/外观变体的图标（例如带白色卡片的和光回唱），
+    # 与图鉴默认图标不同。额外参考图按武器 ID 存放，但仍沿用本体名称与视觉组，
+    # 这样不会把同一把武器拆成两个不同条目。
+    variants_dir = assets_dir / "weapon_variants"
+    if variants_dir.is_dir():
+        variant_icons: list[dict] = []
+        for base_icon in list(weapon_icons):
+            rid = str(base_icon.get("id") or "")
+            if not rid:
+                continue
+            candidates = [variants_dir / f"{rid}.webp"]
+            candidates.extend(sorted(variants_dir.glob(f"{rid}_*.webp")))
+            for variant_path in candidates:
+                if not variant_path.is_file():
+                    continue
+                try:
+                    raw = cv2.imdecode(
+                        np.fromfile(str(variant_path), dtype=np.uint8), cv2.IMREAD_UNCHANGED
+                    )
+                    if raw is None:
+                        continue
+                    if raw.shape[2] == 4:
+                        alpha = raw[:, :, 3]
+                        processed = raw[:, :, :3].copy()
+                        processed[alpha < 100] = (0, 0, 0)
+                    else:
+                        processed = raw.copy()
+                    variant_icons.append(
+                        {
+                            "id": rid,
+                            "name": base_icon["name"],
+                            "group": base_icon["group"],
+                            "gray": cv2.cvtColor(processed, cv2.COLOR_BGR2GRAY),
+                        }
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    log.warning(
+                        "screenshot weapon variant load failed: %s (%s)",
+                        base_icon.get("name"),
+                        exc,
+                    )
+        weapon_icons.extend(variant_icons)
+
     if not refs_by_kind["character"] and not refs_by_kind["weapon"]:
         raise ScreenshotError("角色资料里没有可用的五星图标，无法识别截图。", "catalog_no_icons")
     result = {
@@ -489,9 +555,11 @@ def _load_reference_set(assets_dir: Path, character_source: str = "avatar") -> d
         "sift": sift,
         "groups": {"by_id": map_by_id, "by_name": map_by_name},
         "character_source": character_source,
+        "weapon_icons": weapon_icons,
+        "manual": manual_entries,
     }
     with _REF_LOCK:
-        _REF_CACHE[key] = result
+        _REF_CACHE[cache_key] = result
     return result
 
 
@@ -558,6 +626,60 @@ def _match_card(patch, kind: str, reference: dict) -> dict:
         "image_margin": int(top_score - second_score),
         "reference_kind": kind,
     }
+
+
+def _manual_card_match(name: str, kind: str, reference: dict) -> dict:
+    """按用户填写的正式名称匹配五星图鉴素材。
+
+    手动确认不是模糊搜索：必须能在五星图鉴中找到同名条目；匹配后用该条目的
+    官方 ID/视觉组生成普通卡片，后续预览、去重与素材显示走原有流程。
+    """
+    target = _compact(name)
+    kind_label = "武器" if kind == "weapon" else "角色"
+    if not target:
+        raise ScreenshotError("手动填写的五星名称不能为空。", "manual_name_invalid")
+    entries = (reference.get("manual") or {}).get(kind, {})
+    found = None
+    for official_name, info in entries.items():
+        if _compact(official_name) == target:
+            found = info
+            break
+    if found is None:
+        other_kind = "character" if kind == "weapon" else "weapon"
+        other_label = "角色" if other_kind == "character" else "武器"
+        other_entries = (reference.get("manual") or {}).get(other_kind, {})
+        if any(_compact(official_name) == target for official_name in other_entries):
+            message = f"「{name}」是五星{other_label}名称，不能用于{kind_label}卡片。"
+        else:
+            message = f"「{name}」不是官方五星{kind_label}名称，请从候选列表中选择正式名称。"
+        raise ScreenshotError(message, "manual_name_invalid")
+    return {
+        "name": found["name"],
+        "resource_id": str(found.get("id") or ""),
+        "visual_group": found.get("group") or "",
+        "alternatives": [],
+        "ambiguous": False,
+        "image_score": 0,
+        "image_margin": 0,
+        "reference_kind": kind,
+        "manual": True,
+    }
+
+
+def _review_image_data_url(crop) -> str:
+    """把待确认的卡片图像编码为 data URL，供审核弹窗显示。"""
+    import cv2
+
+    if crop is None or crop.size == 0:
+        return ""
+    try:
+        enlarged = cv2.resize(crop, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+        ok, buffer = cv2.imencode(".png", enlarged)
+        if not ok:
+            return ""
+        return "data:image/png;base64," + base64.b64encode(buffer.tobytes()).decode("ascii")
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 # --------------------------------------------------------------- main parser
@@ -662,7 +784,19 @@ def _fallback_title_detect(img, band) -> str:
     return ""
 
 
-def _extract_normal_section(img, band, next_top, pool_id, date_start, date_end, reference):
+def _extract_normal_section(
+    img,
+    band,
+    next_top,
+    pool_id,
+    date_start,
+    date_end,
+    reference,
+    *,
+    manual_cards: dict[str, str] | None = None,
+    collect_unresolved: bool = False,
+    unresolved_out: list[dict] | None = None,
+):
     import cv2
     import numpy as np
 
@@ -753,35 +887,134 @@ def _extract_normal_section(img, band, next_top, pool_id, date_start, date_end, 
             break
 
     cards: list[dict] = []
-    for item in ordered:
+    slots: list[dict] = []
+    kind = meta["kind"]
+    kind_label = "武器" if kind == "weapon" else "角色"
+    manual_cards = manual_cards if isinstance(manual_cards, dict) else {}
+    for ordinal, item in enumerate(ordered, 1):
         x, y = item["x"], item["y"]
         patch = img[y:y + 100, x:x + 100]
-        match = _match_card(patch, meta["kind"], reference)
-        name = match["name"]
-        outcome, is_off, is_up = _outcome_for(pool_id, name)
-        cards.append(
-            {
-                "name": name,
-                "resource_id": match["resource_id"],
-                "quality": 5,
-                "resource_type": "角色" if meta["kind"] == "character" else "武器",
-                "pity": item["pity"],
-                "outcome": outcome,
-                "is_off_banner": bool(is_off),
-                "is_up": bool(is_up),
-                "image_score": match["image_score"],
-                "image_margin": match["image_margin"],
-                "ambiguous": bool(match["ambiguous"]),
-                "alternatives": match["alternatives"],
-                "visual_group": match["visual_group"],
-                "count_confidence": item["count_confidence"],
-            }
-        )
+        key = f"{pool_id}:{ordinal}"
+        manual_raw = manual_cards.get(key)
+        manual_name = manual_raw.strip() if isinstance(manual_raw, str) else ""
+        match: dict | None = None
+        pending: dict | None = None
+        if manual_name:
+            try:
+                match = _manual_card_match(manual_name, kind, reference)
+            except ScreenshotError as exc:
+                if exc.code == "manual_name_invalid":
+                    raise ScreenshotError(
+                        exc.message,
+                        exc.code,
+                        f"{meta['name']} · 第 {ordinal} 个{kind_label}",
+                    ) from exc
+                raise
+        else:
+            try:
+                match = _match_card(patch, kind, reference)
+            except ScreenshotError as exc:
+                if not collect_unresolved or unresolved_out is None:
+                    raise
+                pending = {
+                    "key": key,
+                    "kind": kind,
+                    "kind_label": kind_label,
+                    "pool_id": pool_id,
+                    "pool_title": meta["name"],
+                    "ordinal": ordinal,
+                    "pity": int(item["pity"]),
+                    "image": _review_image_data_url(patch),
+                    "error_code": exc.code,
+                    "error_detail": exc.detail or exc.message,
+                }
+        if match is not None:
+            outcome, is_off, is_up = _outcome_for(pool_id, match["name"])
+            cards.append(
+                _make_card(
+                    match,
+                    outcome,
+                    is_off,
+                    is_up,
+                    int(item["pity"]),
+                    float(item["count_confidence"]),
+                )
+            )
+            slots.append({"ordinal": ordinal, "name": match["name"], "pity": int(item["pity"])})
+        else:
+            # 审核期间保留占位卡片，让总抽数/保底计算仍把这张待确认五星算进去。
+            # 服务端看到 unresolved 时不会写入；补全名称重解析后占位会被真实卡片替换。
+            cards.append(
+                {
+                    "name": "",
+                    "resource_id": "",
+                    "quality": 5,
+                    "resource_type": "角色" if kind == "character" else "武器",
+                    "pity": int(item["pity"]),
+                    "outcome": "pending",
+                    "is_off_banner": False,
+                    "is_up": False,
+                    "image_score": 0,
+                    "image_margin": 0,
+                    "ambiguous": False,
+                    "alternatives": [],
+                    "visual_group": "",
+                    "count_confidence": float(item["count_confidence"]),
+                    "pending_review": True,
+                    "review_key": key,
+                }
+            )
+            slots.append({"ordinal": ordinal, "name": None, "pity": int(item["pity"]), "pending": pending})
+
+    if unresolved_out is not None:
+        for position, slot in enumerate(slots):
+            pending = slot.get("pending")
+            if pending is None:
+                continue
+            before = next((s for s in reversed(slots[:position]) if s.get("name")), None)
+            after = next((s for s in slots[position + 1:] if s.get("name")), None)
+            before = (
+                {"ordinal": before["ordinal"], "name": before["name"], "pity": before["pity"]}
+                if before else None
+            )
+            after = (
+                {"ordinal": after["ordinal"], "name": after["name"], "pity": after["pity"]}
+                if after else None
+            )
+            if before and after:
+                between = (
+                    f"位于「{before['name']}」（{before['pity']} 抽）与"
+                    f"「{after['name']}」（{after['pity']} 抽）之间"
+                )
+            elif before:
+                between = f"位于「{before['name']}」（{before['pity']} 抽）之后，其后没有已识别的五星"
+            elif after:
+                between = f"位于「{after['name']}」（{after['pity']} 抽）之前，其前没有已识别的五星"
+            else:
+                between = "当前列表中没有其他已识别的五星可用于定位"
+            pending["before"] = before
+            pending["after"] = after
+            pending["description"] = (
+                f"{pending['pool_title']} · 第 {pending['ordinal']} 个{kind_label}"
+                f"（{pending['pity']} 抽），{between}。"
+            )
+            unresolved_out.append(pending)
+
     _assign_order(cards)
     return cards
 
 
-def _compact_section(img, band, next_top, pool_id, reference):
+def _compact_section(
+    img,
+    band,
+    next_top,
+    pool_id,
+    reference,
+    *,
+    manual_cards: dict[str, str] | None = None,
+    collect_unresolved: bool = False,
+    unresolved_out: list[dict] | None = None,
+):
     """处理新手自选/感恩定向这类只有一张小卡片的紧凑面板。
 
     先按已知版式做快速识别；版式不符时才触发较慢的完整检测。
@@ -792,6 +1025,25 @@ def _compact_section(img, band, next_top, pool_id, reference):
     top, bottom = band
     meta = POOLS[pool_id]
     hard = int(meta["hard_pity"])
+    kind = meta["kind"]
+    kind_label = "武器" if kind == "weapon" else "角色"
+    key = f"{pool_id}:1"
+    manual_cards = manual_cards if isinstance(manual_cards, dict) else {}
+    manual_raw = manual_cards.get(key)
+    manual_name = manual_raw.strip() if isinstance(manual_raw, str) else ""
+
+    def resolve_manual() -> dict:
+        try:
+            return _manual_card_match(manual_name, kind, reference)
+        except ScreenshotError as exc:
+            if exc.code == "manual_name_invalid":
+                raise ScreenshotError(
+                    exc.message,
+                    exc.code,
+                    f"{meta['name']} · 第 1 个{kind_label}",
+                ) from exc
+            raise
+
     # 固定版式（鸣潮工坊当前长图）：日期在面板顶部偏下，小卡在上，抽数在小卡底部。
     date_crop = img[max(0, top + 75):min(img.shape[0], top + 115), 60:400]
     count_crop = img[max(0, top + 188):min(img.shape[0], top + 222), 100:220]
@@ -807,12 +1059,63 @@ def _compact_section(img, band, next_top, pool_id, reference):
         return [], start, end
 
     cards: list[dict] = []
+
+    def add_pending(pity_value, crop, error, confidence):
+        if unresolved_out is None:
+            return [], start, end
+        pending = {
+            "key": key,
+            "kind": kind,
+            "kind_label": kind_label,
+            "pool_id": pool_id,
+            "pool_title": meta["name"],
+            "ordinal": 1,
+            "pity": int(pity_value),
+            "image": _review_image_data_url(crop),
+            "error_code": error.code if error is not None else "card_unrecognized",
+            "error_detail": (error.detail or error.message) if error is not None else "",
+        }
+        pending["before"] = None
+        pending["after"] = None
+        pending["description"] = (
+            f"{meta['name']} · 第 1 个{kind_label}（{int(pity_value)} 抽），"
+            "该卡池只有这一张五星，无法用相邻卡片定位。"
+        )
+        unresolved_out.append(pending)
+        cards.append(
+            {
+                "name": "",
+                "resource_id": "",
+                "quality": 5,
+                "resource_type": "角色" if kind == "character" else "武器",
+                "pity": int(pity_value),
+                "outcome": "pending",
+                "is_off_banner": False,
+                "is_up": False,
+                "image_score": 0,
+                "image_margin": 0,
+                "ambiguous": False,
+                "alternatives": [],
+                "visual_group": "",
+                "count_confidence": float(confidence),
+                "pending_review": True,
+                "review_key": key,
+            }
+        )
+        _assign_order(cards)
+        return cards, start, end
+
+    fixed_error: ScreenshotError | None = None
+    icon_crop = img[max(0, top + 101):min(img.shape[0], top + 196), 95:min(img.shape[1], 215)]
     if count is not None:
-        icon_crop = img[max(0, top + 101):min(img.shape[0], top + 196), 95:min(img.shape[1], 215)]
-        try:
-            match = _match_card(icon_crop, meta["kind"], reference)
-        except ScreenshotError:
-            match = None
+        match = None
+        if manual_name:
+            match = resolve_manual()
+        else:
+            try:
+                match = _match_card(icon_crop, kind, reference)
+            except ScreenshotError as exc:
+                fixed_error = exc
         if match is not None:
             outcome, is_off, is_up = _outcome_for(pool_id, match["name"])
             cards.append(_make_card(match, outcome, is_off, is_up, count, count_conf))
@@ -828,6 +1131,8 @@ def _compact_section(img, band, next_top, pool_id, reference):
         if value is not None and re.fullmatch(r"\d{1,2}抽", _compact(line["text"])):
             count_lines.append((line, value))
     if not count_lines:
+        if count is not None and fixed_error is not None and collect_unresolved:
+            return add_pending(count, icon_crop, fixed_error, count_conf)
         return [], start, end
 
     # 检测到计数标签后，用其中心定位上方的小卡；只处理第一个（这些卡池最多一个五星）。
@@ -839,13 +1144,27 @@ def _compact_section(img, band, next_top, pool_id, reference):
     y0 = max(0, int(round(label_top - 100)))
     y1 = min(img.shape[0], int(round(label_top + 5)))
     patch = img[y0:y1, x0:x1]
-    match = _match_card(patch, meta["kind"], reference)
     if not date_text:
         for line in lines:
             s, e = _parse_dates(line["text"])
             if s:
                 start, end = s, e
                 break
+    match = None
+    match_error: ScreenshotError | None = None
+    if manual_name:
+        match = resolve_manual()
+    else:
+        try:
+            match = _match_card(patch, kind, reference)
+        except ScreenshotError as exc:
+            match_error = exc
+    if match is None:
+        if collect_unresolved:
+            return add_pending(value, patch, match_error, label["score"])
+        if match_error is not None:
+            raise match_error
+        raise ScreenshotError("五星卡片图像读取失败，无法识别名称。", "card_crop_invalid")
     outcome, is_off, is_up = _outcome_for(pool_id, match["name"])
     cards.append(_make_card(match, outcome, is_off, is_up, value, label["score"]))
     _assign_order(cards)
@@ -887,7 +1206,13 @@ def _attach_dates(cards: list[dict], start: str | None, end: str | None) -> None
 
 
 # ------------------------------------------------------------ public parser
-def _parse_legacy_screenshot(image_bytes: bytes, assets_dir: str | Path) -> dict:
+def _parse_legacy_screenshot(
+    image_bytes: bytes,
+    assets_dir: str | Path,
+    *,
+    manual_cards: dict[str, str] | None = None,
+    collect_unresolved: bool = False,
+) -> dict:
     """解析一张完整长截图，返回纯 JSON 可序列化的结构。
 
     返回的 pools[].cards 按截图顺序（最新在前）。不访问数据库，也不做去重。
@@ -970,6 +1295,7 @@ def _parse_legacy_screenshot(image_bytes: bytes, assets_dir: str | Path) -> dict
 
         pools_result: list[dict] = []
         warnings: list[str] = []
+        unresolved: list[dict] = []
         for sec in mapped:
             idx = sec["band_index"]
             top, bottom = sec["top"], sec["bottom"]
@@ -980,13 +1306,31 @@ def _parse_legacy_screenshot(image_bytes: bytes, assets_dir: str | Path) -> dict
             total_pulls: int | None = None
             current_pity: int | None = None
             if meta.get("one_time"):
-                cards, start, end = _compact_section(img, (top, bottom), next_top, pid, reference)
+                cards, start, end = _compact_section(
+                    img,
+                    (top, bottom),
+                    next_top,
+                    pid,
+                    reference,
+                    manual_cards=manual_cards,
+                    collect_unresolved=collect_unresolved,
+                    unresolved_out=unresolved,
+                )
                 date_text = ""
                 total_pulls = sum(int(card.get("pity") or 0) for card in cards)
                 current_pity = 0
             else:
                 cards = _extract_normal_section(
-                    img, (top, bottom), next_top, pid, sec.get("start"), sec.get("end"), reference
+                    img,
+                    (top, bottom),
+                    next_top,
+                    pid,
+                    sec.get("start"),
+                    sec.get("end"),
+                    reference,
+                    manual_cards=manual_cards,
+                    collect_unresolved=collect_unresolved,
+                    unresolved_out=unresolved,
                 )
                 start, end = sec.get("start"), sec.get("end")
                 date_text = sec.get("date_text", "")
@@ -1043,8 +1387,12 @@ def _parse_legacy_screenshot(image_bytes: bytes, assets_dir: str | Path) -> dict
                 "截图中没有识别到五星卡片。请确认上传的是完整五星历史长图。",
                 "no_cards",
             )
+        if unresolved:
+            warnings.append(
+                f"识别到 {len(unresolved)} 张无法确定的五星，需要手动填写名称并核对后才会写入。"
+            )
 
-        return {
+        result = {
             "feature_code": feature_code,
             "feature_raw": feature_raw,
             "image_sha256": image_sha,
@@ -1057,6 +1405,9 @@ def _parse_legacy_screenshot(image_bytes: bytes, assets_dir: str | Path) -> dict
             "warnings": warnings,
             "visual_groups": reference["groups"],
         }
+        if unresolved:
+            result["unresolved"] = unresolved
+        return result
 
 
 # ------------------------------------------------------------ public parser
@@ -1064,6 +1415,9 @@ def parse_screenshot(
     image_bytes: bytes,
     assets_dir: str | Path,
     captured_at: str | None = None,
+    *,
+    manual_cards: dict[str, str] | None = None,
+    collect_unresolved: bool = False,
 ) -> dict:
     """识别鸣潮工坊 / Q 群机器人截图。
 
@@ -1073,9 +1427,20 @@ def parse_screenshot(
     from .screenshot_workshop import is_workshop_summary_image, parse_workshop_summary
 
     if is_workshop_summary_image(image_bytes):
-        return parse_workshop_summary(image_bytes, assets_dir, captured_at=captured_at)
+        return parse_workshop_summary(
+            image_bytes,
+            assets_dir,
+            captured_at=captured_at,
+            manual_cards=manual_cards,
+            collect_unresolved=collect_unresolved,
+        )
     try:
-        return _parse_legacy_screenshot(image_bytes, assets_dir)
+        return _parse_legacy_screenshot(
+            image_bytes,
+            assets_dir,
+            manual_cards=manual_cards,
+            collect_unresolved=collect_unresolved,
+        )
     except ScreenshotError as legacy_exc:
         # 旧版解析器只有在版面结构对不上时才回退；真正识别到卡片但抽数/名称
         # 有误时不要静默改用另一种格式。
@@ -1089,7 +1454,13 @@ def parse_screenshot(
             raise
         legacy_error = legacy_exc
     try:
-        return parse_workshop_summary(image_bytes, assets_dir, captured_at=captured_at)
+        return parse_workshop_summary(
+            image_bytes,
+            assets_dir,
+            captured_at=captured_at,
+            manual_cards=manual_cards,
+            collect_unresolved=collect_unresolved,
+        )
     except ScreenshotError as new_exc:
         if new_exc.code != "layout_not_recognized":
             raise

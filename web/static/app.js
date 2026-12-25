@@ -210,6 +210,48 @@
     }
   }
 
+  // ---------------------------------------------------- manual screenshot review
+  function manualAssetUrl(icon) {
+    return '/assets/' + String(icon || '').split('/').map(encodeURIComponent).join('/');
+  }
+
+  function manualCandidates(kind) {
+    if (!S.catalog) return [];
+    const raw = kind === 'weapon' ? (S.catalog.weapons || []) : (S.catalog.characters || []);
+    const seen = new Set();
+    const out = [];
+    for (const item of raw) {
+      if (Number(item.quality) !== 5) continue;
+      const name = String(item.name || '').trim();
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      const sub = kind === 'weapon'
+        ? String(item.type || '')
+        : [item.element, item.weapon_type].filter(Boolean).join(' · ');
+      out.push({ name, id: String(item.id || ''), icon: String(item.icon || ''), sub, kind });
+    }
+    out.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'));
+    return out;
+  }
+
+  function manualCandidateFor(kind, name) {
+    const target = String(name || '').trim();
+    if (!target) return null;
+    return manualCandidates(kind).find(candidate => candidate.name === target) || null;
+  }
+
+  function manualMatchMarkup(kind, name) {
+    const candidate = manualCandidateFor(kind, name);
+    if (!candidate) {
+      return '<span class="shot-review-match-hint">' + icon('search') + '输入完整名称后会自动匹配官方五星素材</span>';
+    }
+    const img = candidate.icon
+      ? '<img class="shot-review-official" src="' + manualAssetUrl(candidate.icon) + '" alt="" draggable="false">'
+      : '';
+    return img + '<span class="shot-review-match-ok">' + icon('check') + '已匹配官方素材' +
+      (candidate.sub ? ' · ' + esc(candidate.sub) : '') + '</span>';
+  }
+
   function resolveVisual(item) {
     const rid = String(item.resource_id != null ? item.resource_id : (item.resourceId != null ? item.resourceId : ''));
     const name = String(item.name || '');
@@ -1284,14 +1326,21 @@
     let body;
     if (modal.loading) {
       if (mode === 'screenshot') {
-        body = '<div class="import-loading"><span class="spinner"></span><strong>' + (modal.loadingKind === 'commit' ? '正在写入截图历史' : '正在识别截图') + '</strong><span>' + (modal.loadingKind === 'commit'
+        const reviewBusy = modal.loadingKind === 'review';
+        const busyTitle = modal.loadingKind === 'commit' ? '正在写入截图历史' : (reviewBusy ? '正在匹配正式素材并继续识别' : '正在识别截图');
+        const busyDetail = modal.loadingKind === 'commit'
           ? '正在核对特征码并写入截图历史、合并完整五星记录与总抽数；官方逐抽明细不会改写。'
-          : '正在本地读取特征码、当前页签、每张五星的抽数与当前保底，默认不上传网络。<br>首次识别会加载本地 OCR 模型，请稍候几秒到十几秒。') + '</span><div class="import-loading-bar"><i></i></div></div>';
+          : (reviewBusy
+            ? '正在按你填写的正式名称匹配官方五星素材，并继续核对尚未确认的卡片…'
+            : '正在本地读取特征码、当前页签、每张五星的抽数与当前保底，默认不上传网络。<br>首次识别会加载本地 OCR 模型，请稍候几秒到十几秒。');
+        body = '<div class="import-loading"><span class="spinner"></span><strong>' + busyTitle + '</strong><span>' + busyDetail + '</span><div class="import-loading-bar"><i></i></div></div>';
       } else {
         body = '<div class="import-loading"><span class="spinner"></span><strong>正在读取官方抽卡记录</strong><span>正在向库洛官方接口查询全部 13 个卡池…<br>读取完成后，新记录会自动增量写入本地存档，重复部分不会重复计入。</span><div class="import-loading-bar"><i></i></div></div>';
       }
     } else if (modal.result) {
       body = mode === 'screenshot' ? renderScreenshotResult(modal) : renderLinkResult(modal.result);
+    } else if (mode === 'screenshot' && modal.review) {
+      body = renderScreenshotReview(modal);
     } else if (mode === 'screenshot' && modal.screenshot) {
       body = renderScreenshotPreview(modal);
     } else {
@@ -1299,7 +1348,9 @@
     }
     const closable = !modal.loading;
     const subtitle = mode === 'screenshot'
-      ? '支持旧版 Q群面板与新版鸣潮工坊「抽卡总结」长截图；特征码决定写入账号，本地没有该特征码时可新建账号，每个卡池页签需分别截图。'
+      ? (modal.review
+        ? '有五星图标无法可靠识别；填写正式名称后会匹配官方素材并继续核对，尚未写入任何数据。'
+        : '支持旧版 Q群面板与新版鸣潮工坊「抽卡总结」长截图；特征码决定写入账号，本地没有该特征码时可新建账号，每个卡池页签需分别截图。')
       : '支持官方抽卡链接与云鸣潮复制的 JSON 凭证。读取全部卡池并增量保存到本地，不经过第三方。';
     return '<div class="modal-head">' +
       '<div class="modal-logo"><img src="/assets/logo.png" alt="秧秧"></div>' +
@@ -1360,6 +1411,71 @@
       '<label class="shot-drop' + (hasFile ? ' has-file' : '') + '" for="screenshot-file">' + dropInner + '</label>' +
       '<p class="import-note">' + icon('info') + '<span>截图只包含五星卡图、每张五星的抽数、当前保底与汇总（旧版含日期范围），没有单条五星的精确时间或三/四星明细。新版鸣潮工坊一张截图只显示一个卡池页签，其他页签需要分别上传。导入后会补全完整五星历史，但四星 / 三星数量与四星保底仍只按官方逐抽记录统计。</span></p>' +
       '<div class="import-actions"><button type="button" class="btn" data-action="close-modal">取消</button><button type="submit" class="btn btn-primary">' + icon('search') + '开始识别</button></div>' +
+      '</form>';
+  }
+
+  function renderScreenshotReview(modal) {
+    const review = modal.review || {};
+    const unresolved = review.unresolved || [];
+    const manual = modal.manual || {};
+    let err = '';
+    if (modal.error) {
+      err = '<div class="alert alert-error" style="margin-bottom:13px">' + icon('alert') + '<div><strong>' + esc(modal.error.message || '名称确认失败') + '</strong>' + (modal.error.detail ? '<div class="alert-detail">' + esc(modal.error.detail) + '</div>' : '') + '</div></div>';
+    }
+    const targetUid = review.target_uid || review.feature_code || '';
+    const isNewAccount = Boolean(review.new_account);
+    const total = Number(review.total_cards) || 0;
+    const count = unresolved.length;
+    const meta = '<div class="result-meta">' +
+      '<span class="pill pill-ok">' + icon('shield') + '特征码 ' + esc(review.feature_code || '') + (isNewAccount ? ' · 将新建账号' : ' · 与 UID 一致') + '</span>' +
+      '<span class="pill">' + icon('user') + (isNewAccount ? '新建账号 UID ' : '写入账号 UID ') + esc(targetUid) + '</span>' +
+      '<span class="pill">' + icon('image') + esc(review.source_name || modal.fileName || '完整截图') + '</span>' +
+      '<span class="pill">' + icon('lock') + '本地识别 · 不上传</span>' +
+      '</div>';
+    const items = unresolved.map((item, index) => {
+      const kind = item.kind === 'weapon' ? 'weapon' : 'character';
+      const kindName = kind === 'weapon' ? '武器' : '角色';
+      const key = String(item.key || '');
+      const current = String(manual[key] || '');
+      const ordinal = Number(item.ordinal) || 0;
+      const pity = item.pity != null ? Number(item.pity) : null;
+      let desc = String(item.description || '');
+      if (!desc) {
+        desc = '第 ' + fmtInt(ordinal) + ' 个' + kindName + (pity != null ? '（' + fmtInt(pity) + ' 抽）' : '');
+      }
+      const image = item.image
+        ? '<img src="' + esc(item.image) + '" alt="第 ' + fmtInt(ordinal) + ' 个待确认的五星' + kindName + '图标" draggable="false">'
+        : '<span class="shot-review-noimg">' + icon('image') + '</span>';
+      return '<div class="shot-review-item">' +
+        '<div class="shot-review-thumb">' + image + '</div>' +
+        '<div class="shot-review-body">' +
+        '<div class="shot-review-position">' + esc(desc) + '</div>' +
+        '<div class="shot-review-label-row"><label for="shot-review-name-' + index + '">正式' + kindName + '名称</label><span>需与官方五星素材名称完全一致</span></div>' +
+        '<input id="shot-review-name-' + index + '" class="shot-review-input" type="text" autocomplete="off" spellcheck="false" ' +
+        'list="shot-candidates-' + kind + '" data-review-key="' + esc(key) + '" data-review-kind="' + kind + '" ' +
+        'value="' + esc(current) + '" placeholder="输入或从候选列表中选择官方五星' + kindName + '名称">' +
+        '<div class="shot-review-match" data-review-match="' + esc(key) + '">' + manualMatchMarkup(kind, current) + '</div>' +
+        '</div></div>';
+    }).join('');
+    const kinds = Array.from(new Set(unresolved.map(item => item.kind === 'weapon' ? 'weapon' : 'character')));
+    const datalists = kinds.map(kind => {
+      const options = manualCandidates(kind).map(candidate =>
+        '<option value="' + esc(candidate.name) + '" label="' + esc(candidate.sub) + '"></option>'
+      ).join('');
+      return '<datalist id="shot-candidates-' + kind + '">' + options + '</datalist>';
+    }).join('');
+    return err +
+      '<div class="result-hero"><span class="result-icon gold">' + icon('search') + '</span><div><h3>还有 ' + fmtInt(count) + ' 张五星需要手动确认</h3><p>这些卡片无法可靠匹配到官方素材。请根据图片和位置填写正式名称；名称匹配后会继续识别，尚未写入任何数据。</p></div></div>' +
+      meta +
+      '<div class="shot-review-summary">本次共识别 ' + fmtInt(total) + ' 张五星，其中 ' + fmtInt(count) + ' 张待确认。确认后会使用对应的官方素材图片继续生成预览。</div>' +
+      '<div class="shot-review-guide">' + icon('link') + '<div><b>不确定正式名称？</b>可点击 <a href="https://mcguide.kurogames.com/" target="_blank" rel="noopener noreferrer" title="在新窗口打开鸣潮官方攻略站查询">鸣潮官方攻略站' + icon('arrowUpRight') + '</a> 查询角色 / 武器名称，再回到这里填写。链接将在新窗口打开。</div></div>' +
+      '<form id="screenshot-review-form" autocomplete="off">' +
+      datalists +
+      '<div class="shot-review-list">' + items + '</div>' +
+      '<div class="shot-policy-note">' + icon('info') + '<div>名称只在本机与五星图鉴匹配，不会上传网络。全部确认后仍需在最终预览中点击确认才会写入存档；如果名称不在官方五星素材库中，不会写入猜测数据。</div></div>' +
+      '<div class="result-actions"><button type="button" class="btn" data-action="screenshot-reset">' + icon('refresh') + '重新选择截图</button>' +
+      '<button type="button" class="btn" data-action="close-modal">取消</button>' +
+      '<button type="submit" class="btn btn-primary">' + icon('check') + '确认名称并继续识别</button></div>' +
       '</form>';
   }
 
@@ -2749,7 +2865,9 @@
       error: null,
       file: null,
       fileName: '',
-      screenshot: null
+      screenshot: null,
+      review: null,
+      manual: {}
     };
     renderModal();
     if (m === 'link') {
@@ -2818,6 +2936,8 @@
     S.modal.mode = next;
     S.modal.error = null;
     S.modal.screenshot = null;
+    S.modal.review = null;
+    S.modal.manual = {};
     renderModal();
     if (next === 'link') {
       requestAnimationFrame(() => {
@@ -2845,6 +2965,8 @@
     S.modal.fileName = name;
     S.modal.error = null;
     S.modal.screenshot = null;
+    S.modal.review = null;
+    S.modal.manual = {};
     renderModal();
   }
 
@@ -2857,15 +2979,68 @@
     });
   }
 
+  function collectReviewInputs() {
+    if (!S.modal || !S.modal.review) return;
+    const inputs = document.querySelectorAll('.shot-review-input[data-review-key]');
+    for (const input of inputs) {
+      const key = String(input.dataset.reviewKey || '');
+      if (!key) continue;
+      S.modal.manual = S.modal.manual || {};
+      S.modal.manual[key] = String(input.value || '').trim();
+    }
+  }
+
+  function reviewValidationError() {
+    if (!S.modal || !S.modal.review) return null;
+    const unresolved = S.modal.review.unresolved || [];
+    for (const item of unresolved) {
+      const key = String(item.key || '');
+      const kind = item.kind === 'weapon' ? 'weapon' : 'character';
+      const kindName = kind === 'weapon' ? '武器' : '角色';
+      const name = String((S.modal.manual || {})[key] || '').trim();
+      if (!name) {
+        return {
+          message: '请为第 ' + fmtInt(Number(item.ordinal) || 0) + ' 个' + kindName + '填写正式名称。',
+          code: 'manual_name_required',
+          detail: item.description || ''
+        };
+      }
+      if (!manualCandidateFor(kind, name)) {
+        return {
+          message: '手动填写的「' + name + '」不是官方五星' + kindName + '名称。',
+          code: 'manual_name_invalid',
+          detail: '请在候选列表中选择正式名称。' + (item.description ? ' ' + item.description : '')
+        };
+      }
+    }
+    return null;
+  }
+
   async function handleScreenshotSubmit(event) {
     event.preventDefault();
     if (!S.modal || S.modal.type !== 'import' || S.modal.loading) return;
     if ((S.modal.mode || 'link') !== 'screenshot') return;
+    const inReview = Boolean(S.modal.review);
+    let manualPayload = null;
+    if (inReview) {
+      collectReviewInputs();
+      const validation = reviewValidationError();
+      if (validation) {
+        S.modal.error = validation;
+        renderModal();
+        requestAnimationFrame(() => {
+          const first = document.querySelector('.shot-review-input');
+          if (first) first.focus();
+        });
+        return;
+      }
+      manualPayload = { ...(S.modal.manual || {}) };
+    }
     const input = document.getElementById('screenshot-file');
     let file = S.modal.file;
-    if (input && input.files && input.files[0]) file = input.files[0];
+    if (!inReview && input && input.files && input.files[0]) file = input.files[0];
     if (!file) {
-      S.modal.error = { message: '请先选择完整长截图', code: 'empty_image', detail: '需要包含顶部特征码和五星卡池的完整长图。' };
+      S.modal.error = { message: inReview ? '请重新选择完整长截图' : '请先选择完整长截图', code: 'empty_image', detail: '需要包含顶部特征码和五星卡池的完整长图。' };
       renderModal();
       return;
     }
@@ -2873,23 +3048,43 @@
     S.modal.fileName = file.name;
     S.modal.error = null;
     S.modal.result = null;
-    S.modal.screenshot = null;
+    if (!inReview) {
+      S.modal.review = null;
+      S.modal.manual = {};
+      S.modal.screenshot = null;
+    }
     S.modal.loading = true;
-    S.modal.loadingKind = 'recognize';
+    S.modal.loadingKind = inReview ? 'review' : 'recognize';
     renderModal();
     try {
       const dataUrl = await readFileAsDataUrl(file);
+      const payload = {
+        uid: S.data && S.data.active_uid ? S.data.active_uid : '',
+        filename: file.name,
+        data: dataUrl
+      };
+      if (inReview && manualPayload) payload.manual_cards = manualPayload;
       const resp = await api('/api/import/screenshot/preview', {
         method: 'POST',
-        body: JSON.stringify({
-          uid: S.data && S.data.active_uid ? S.data.active_uid : '',
-          filename: file.name,
-          data: dataUrl
-        })
+        body: JSON.stringify(payload)
       });
       if (!S.modal || S.modal.type !== 'import') return;
       S.modal.loading = false;
       S.modal.loadingKind = null;
+      if (resp && resp.needs_review) {
+        S.modal.review = resp.review || {};
+        S.modal.manual = { ...(S.modal.manual || {}), ...(manualPayload || {}) };
+        S.modal.screenshot = null;
+        S.modal.error = null;
+        renderModal();
+        requestAnimationFrame(() => {
+          const first = document.querySelector('.shot-review-input');
+          if (first) first.focus();
+        });
+        return;
+      }
+      S.modal.review = null;
+      S.modal.manual = {};
       S.modal.screenshot = { previewId: resp.preview_id, preview: resp.preview };
       S.modal.error = null;
       renderModal();
@@ -2897,7 +3092,7 @@
       if (!S.modal || S.modal.type !== 'import') return;
       S.modal.loading = false;
       S.modal.loadingKind = null;
-      S.modal.screenshot = null;
+      if (!inReview) S.modal.screenshot = null;
       S.modal.error = { message: err.message || '截图识别失败', code: err.code || 'screenshot_failed', detail: err.detail || '' };
       renderModal();
     }
@@ -2954,7 +3149,9 @@
       error: null,
       file: null,
       fileName: '',
-      screenshot: null
+      screenshot: null,
+      review: null,
+      manual: {}
     };
     renderModal();
   }
@@ -3291,6 +3488,18 @@
           const btn = document.getElementById('wipe-confirm-btn');
           if (btn) btn.disabled = el.value.trim() !== S.modal.uid;
         }
+      } else if (el.classList && el.classList.contains('shot-review-input')) {
+        if (S.modal && S.modal.type === 'import' && S.modal.review) {
+          const key = String(el.dataset.reviewKey || '');
+          if (key) {
+            S.modal.manual = S.modal.manual || {};
+            S.modal.manual[key] = String(el.value || '');
+            const kind = el.dataset.reviewKind === 'character' ? 'character' : 'weapon';
+            const holder = Array.from(document.querySelectorAll('[data-review-match]'))
+              .find(node => node.dataset.reviewMatch === key);
+            if (holder) holder.innerHTML = manualMatchMarkup(kind, el.value);
+          }
+        }
       }
     });
 
@@ -3298,6 +3507,8 @@
       if (event.target && event.target.id === 'import-form') {
         await handleImportSubmit(event);
       } else if (event.target && event.target.id === 'screenshot-form') {
+        await handleScreenshotSubmit(event);
+      } else if (event.target && event.target.id === 'screenshot-review-form') {
         await handleScreenshotSubmit(event);
       }
     });
@@ -3324,6 +3535,42 @@
       }
     }, true);
   }
+
+  // ================================================================ page lifecycle
+  const CLIENT_TOKEN = (() => {
+    try {
+      if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
+    } catch (err) { /* fall through to a simple token */ }
+    return 'client-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+  })();
+
+  function registerClientSession() {
+    try {
+      fetch('/api/client/active', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: CLIENT_TOKEN }),
+        cache: 'no-store'
+      }).then((response) => response.text()).catch(() => {});
+    } catch (err) { /* page is closing */ }
+  }
+
+  function closeClientSession() {
+    // 页面关闭/刷新/跳转时用 sendBeacon：即使页面进程正在结束，本地服务也能收到关闭信号。
+    const endpoint = '/api/client/closed?token=' + encodeURIComponent(CLIENT_TOKEN);
+    try {
+      if (navigator.sendBeacon && navigator.sendBeacon(endpoint)) return;
+    } catch (err) { /* fall through to fetch */ }
+    try {
+      fetch(endpoint, { method: 'POST', keepalive: true, cache: 'no-store' }).catch(() => {});
+    } catch (err) { /* page is closing */ }
+  }
+
+  window.addEventListener('pagehide', closeClientSession);
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) registerClientSession();
+  });
+  registerClientSession();
 
   // ================================================================ boot
   async function boot() {

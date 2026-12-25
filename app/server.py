@@ -26,6 +26,7 @@ log = logging.getLogger("wuwa_archive")
 
 MAX_BODY_BYTES = 64 * 1024 * 1024
 MAX_POSTER_BYTES = 48 * 1024 * 1024
+CLIENT_SHUTDOWN_GRACE_SECONDS = 2.5
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 STATIC_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -70,10 +71,18 @@ class AppContext:
         self.assets_dir = assets_dir.resolve()
         self.data_dir = data_dir.resolve()
         self.desktop_mode = desktop_mode
-        # 使用独立应用窗口时，关闭窗口即退出，不需要在页面里显示「退出程序」；
-        # 普通浏览器回退模式则提供该按钮。
+        # 使用独立应用窗口时关闭窗口即退出；普通浏览器回退模式下关闭页面也会自动退出。
+        # can_shutdown 决定页面中是否显示「退出程序」按钮。
         self.can_shutdown = can_shutdown
         self.shutdown_event = threading.Event()
+        # 页面关闭后的自动退出：每个打开的界面页登记一个临时令牌，最后一个页面关闭后
+        # 留一段极短宽限时间给刷新/跳转后的新页面重新登记，然后通知主进程退出。
+        self.client_shutdown_grace = CLIENT_SHUTDOWN_GRACE_SECONDS
+        self._client_lock = threading.Lock()
+        self._active_clients: set[str] = set()
+        # 单调递增的界面页登记次数，用于判断启动的浏览器是否真正打开了应用页面。
+        self._client_registrations = 0
+        self._client_shutdown_timer: threading.Timer | None = None
         # 本次运行中由 /api/poster/save 保存的长图，仅允许打开这些文件。
         self.saved_posters: set[str] = set()
         # 截图识别预览只在本次运行内缓存，避免前后端来回传整张图片做两次识别。
@@ -115,6 +124,67 @@ class AppContext:
     def drop_screenshot_preview(self, token: str) -> None:
         with self._screenshot_preview_lock:
             self._screenshot_previews.pop(str(token or ""), None)
+
+    def register_client(self, token: str) -> None:
+        """登记一个已打开的界面页面；页面加载或从 bfcache 恢复时调用。"""
+        token = str(token or "").strip()
+        if not token:
+            return
+        with self._client_lock:
+            if self.shutdown_event.is_set():
+                return
+            if token not in self._active_clients:
+                self._client_registrations += 1
+            self._active_clients.add(token)
+            self._cancel_client_shutdown_locked()
+            log.debug(
+                "界面页面已连接：active=%s registrations=%s",
+                len(self._active_clients),
+                self._client_registrations,
+            )
+
+    def active_client_count(self) -> int:
+        with self._client_lock:
+            return len(self._active_clients)
+
+    def client_registration_count(self) -> int:
+        with self._client_lock:
+            return self._client_registrations
+
+    def client_closed(self, token: str) -> None:
+        """页面关闭/跳转时注销；最后一个页面消失后异步退出本地服务。"""
+        token = str(token or "").strip()
+        if not token:
+            return
+        with self._client_lock:
+            self._active_clients.discard(token)
+            if self.shutdown_event.is_set():
+                return
+            if self._active_clients:
+                self._cancel_client_shutdown_locked()
+                return
+            self._schedule_client_shutdown_locked()
+
+    def _cancel_client_shutdown_locked(self) -> None:
+        timer = self._client_shutdown_timer
+        if timer is not None:
+            timer.cancel()
+            self._client_shutdown_timer = None
+
+    def _schedule_client_shutdown_locked(self) -> None:
+        self._cancel_client_shutdown_locked()
+        timer = threading.Timer(self.client_shutdown_grace, self._shutdown_if_no_clients)
+        timer.daemon = True
+        self._client_shutdown_timer = timer
+        timer.start()
+
+    def _shutdown_if_no_clients(self) -> None:
+        with self._client_lock:
+            self._client_shutdown_timer = None
+            if self._active_clients or self.shutdown_event.is_set():
+                return
+            log.info("界面页面已全部关闭，本地服务即将退出。")
+            self.shutdown_event.set()
 
     def build_state(self, uid: str | None = None) -> dict:
         state = self.store.get_state(uid)
@@ -363,6 +433,23 @@ def make_handler(ctx: AppContext):
                 self._send_json(200, {"ok": True, "state": state})
                 return
 
+            if path == "/api/client/active" and method == "POST":
+                body = self._read_json()
+                token = str(body.get("token") or "").strip() if isinstance(body, dict) else ""
+                if not token or len(token) > 128:
+                    raise ApiError(400, "页面会话令牌无效。", "bad_request")
+                ctx.register_client(token)
+                self._send_json(200, {"ok": True})
+                return
+
+            if path == "/api/client/closed" and method == "POST":
+                token = (params.get("token") or "").strip()
+                if not token or len(token) > 128:
+                    raise ApiError(400, "页面会话令牌无效。", "bad_request")
+                ctx.client_closed(token)
+                self._send_json(200, {"ok": True})
+                return
+
             if path == "/api/records" and method == "GET":
                 uid = (params.get("uid") or "").strip() or None
                 if not uid:
@@ -553,13 +640,35 @@ def make_handler(ctx: AppContext):
                 accounts = ctx.store.get_accounts()
                 by_uid = {a["uid"]: a for a in accounts}
                 filename = Path(str(body.get("filename") or "截图")).name[:200]
+                manual_raw = body.get("manual_cards")
+                manual_cards: dict[str, str] = {}
+                if manual_raw is not None:
+                    if not isinstance(manual_raw, dict):
+                        raise ApiError(400, "手动确认数据格式不正确。", "bad_request")
+                    if len(manual_raw) > 200:
+                        raise ApiError(400, "手动确认的卡片数量过多。", "bad_request")
+                    for raw_key, raw_name in manual_raw.items():
+                        key = str(raw_key or "").strip()
+                        if not key or not isinstance(raw_name, str):
+                            raise ApiError(400, "手动确认数据格式不正确。", "bad_request")
+                        name = raw_name.strip()
+                        if not name:
+                            continue
+                        if len(key) > 80 or len(name) > 80:
+                            raise ApiError(400, "手动填写的名称过长。", "bad_request")
+                        manual_cards[key] = name
                 try:
                     image_bytes = _decode_image_payload(body)
                 except ApiError:
                     raise
                 started = time.time()
                 try:
-                    parsed = parse_screenshot(image_bytes, ctx.assets_dir)
+                    parsed = parse_screenshot(
+                        image_bytes,
+                        ctx.assets_dir,
+                        manual_cards=manual_cards,
+                        collect_unresolved=True,
+                    )
                 except ScreenshotError as exc:
                     raise ApiError(
                         _screenshot_error_status(exc),
@@ -596,6 +705,42 @@ def make_handler(ctx: AppContext):
                     )
                 target_uid = feature_code
                 new_account = feature_code not in by_uid
+                unresolved = parsed.get("unresolved") or []
+                if unresolved:
+                    review_pools = [
+                        {
+                            "pool_id": pool.get("pool_id"),
+                            "name": pool.get("name"),
+                            "title": pool.get("title"),
+                            "total": pool.get("total"),
+                            "total_pulls": pool.get("total_pulls"),
+                            "current_pity": pool.get("current_pity"),
+                            "compact": bool(pool.get("compact")),
+                        }
+                        for pool in parsed.get("pools") or []
+                    ]
+                    review = {
+                        "feature_code": feature_code,
+                        "feature_raw": parsed.get("feature_raw") or "",
+                        "target_uid": target_uid,
+                        "new_account": bool(new_account),
+                        "source_name": filename,
+                        "total_cards": parsed.get("total_cards"),
+                        "unresolved": unresolved,
+                        "pools": review_pools,
+                        "warnings": parsed.get("warnings") or [],
+                        "manual_cards": manual_cards,
+                    }
+                    log.info(
+                        "screenshot review uid=%s feature=%s new_account=%s unresolved=%s elapsed=%.1fs",
+                        target_uid,
+                        feature_code,
+                        new_account,
+                        len(unresolved),
+                        time.time() - started,
+                    )
+                    self._send_json(200, {"ok": True, "needs_review": True, "review": review})
+                    return
                 try:
                     preview = ctx.store.screenshot_preview(
                         target_uid,

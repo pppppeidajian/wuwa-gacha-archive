@@ -13,6 +13,7 @@ FormationRoleCard 立绘和官方武器图标，不再使用旧版 Q 群面板�
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import logging
 import re
@@ -30,6 +31,7 @@ from .screenshot import (
     _extract_feature_code,
     _load_reference_set,
     _make_card,
+    _manual_card_match,
     _match_card,
     _nfkc,
     _outcome_for,
@@ -50,6 +52,22 @@ ICON_X0_FRAC = 0.055
 ICON_X1_FRAC = 0.146
 ICON_DARK_THRESHOLD = 55
 GOLD_TEXT_MIN_RATIO = 0.015
+
+# 武器页图标匹配：徽章模板经过轻度缩放/裁切后再与页面行区域做轮廓相关。
+# 页面统一缩放到 720 宽，以下尺寸以 720 宽为准。
+WEAPON_EDGE_TEMPLATE_CONFIGS = (
+    (0.85, 50),
+    (0.95, 55),
+    (0.75, 45),
+    (1.0, 55),
+    (0.9, 50),
+    (0.8, 45),
+    (0.7, 45),
+    (1.0, 45),
+    (0.75, 50),
+)
+WEAPON_EDGE_MIN_SCORE = 0.25
+WEAPON_EDGE_MIN_MARGIN = 0.025
 
 
 class _LayoutNotRecognized(Exception):
@@ -409,7 +427,38 @@ def _find_icon_bands(img, start_y: int) -> list[dict]:
             run_start = None
     if run_start is not None:
         _maybe_add_band(bands, img, gray, y_start, run_start, len(mask), icon_x0, icon_x1, width, min_h, max_h)
-    return bands
+    return _split_merged_icon_bands(bands)
+
+
+def _split_merged_icon_bands(bands: list[dict]) -> list[dict]:
+    """相邻两行的图标有时会粘连成一个高亮长条，需要再拆回两行。
+
+    正常的角色图标高度比较一致；若某个亮带明显高于中位高度，按高度拆成
+    若干行。仅依赖图标带几何，不依赖 OCR，避免因为某两行之间的暗缝不够黑
+    而把两个角色合成一个。
+    """
+    if len(bands) < 3:
+        return bands
+    heights = sorted(int(band["y1"]) - int(band["y0"]) for band in bands)
+    typical = heights[len(heights) // 2]
+    if typical <= 0:
+        return bands
+    split: list[dict] = []
+    for band in bands:
+        height = int(band["y1"]) - int(band["y0"])
+        if height <= typical * 1.5:
+            split.append(band)
+            continue
+        parts = max(2, int(round(height / typical)))
+        for part in range(parts):
+            y0 = int(band["y0"]) + int(round(height * part / parts))
+            y1 = int(band["y0"]) + int(round(height * (part + 1) / parts))
+            if y1 - y0 < 8:
+                continue
+            item = dict(band)
+            item.update({"y0": y0, "y1": y1, "cy": (y0 + y1) / 2})
+            split.append(item)
+    return split
 
 
 def _maybe_add_band(
@@ -635,7 +684,7 @@ def _fill_row_pities(img, rows: list[dict], hard: int, icon_x0: int, icon_x1: in
                 retry_meta.append(idx)
         retry_results = _text_rec(retry_crops) if retry_crops else []
         best_retry: dict[int, tuple[int, str, float]] = {}
-        for (idx, crop_idx), (text, score) in zip(retry_meta, retry_results):
+        for idx, (text, score) in zip(retry_meta, retry_results):
             raw = _compact(text)
             if idx == 0:
                 value = _parse_current_pity(raw, hard)
@@ -757,30 +806,250 @@ def _match_card_multiscale(patch, kind: str, reference: dict) -> dict:
     }
 
 
+def _weapon_edge_templates(reference: dict) -> list[dict]:
+    """构建武器图标的轮廓模板，并缓存到参考集对象上。"""
+    cached = reference.get("_weapon_edge_templates")
+    if cached is not None:
+        return cached
+
+    import cv2
+
+    templates: list[dict] = []
+    for icon in reference.get("weapon_icons") or []:
+        gray = icon.get("gray")
+        if gray is None or gray.size == 0:
+            continue
+        # 目录中的图标通常是 256x256；统一尺寸后中心裁剪，以适配页面上的放大裁切。
+        if gray.shape[:2] != (256, 256):
+            gray = cv2.resize(gray, (256, 256), interpolation=cv2.INTER_AREA)
+        side = gray.shape[0]
+        for frac, size in WEAPON_EDGE_TEMPLATE_CONFIGS:
+            margin = int(round(side * (1.0 - frac) / 2.0))
+            crop = gray[margin:side - margin, margin:side - margin]
+            scaled = cv2.resize(crop, (size, size), interpolation=cv2.INTER_AREA)
+            edge = cv2.Canny(scaled, 60, 140)
+            templates.append(
+                {
+                    "name": icon["name"],
+                    "id": str(icon.get("id") or ""),
+                    "group": icon.get("group") or "",
+                    "edge": edge,
+                }
+            )
+    reference["_weapon_edge_templates"] = templates
+    return templates
+
+
+def _match_weapon_edge(target, reference: dict) -> dict:
+    """用轮廓模板匹配武器页的一张五星卡片。
+
+    武器页的图标非常小，且会被页面放大裁切；只用 SIFT 时，相近色系/形状的
+    武器容易互认。轮廓模板在同一组缩放/裁切候选上直接与当前行区域做相关，
+    对这批三行/多行小卡片明显更稳定。
+    """
+    import cv2
+
+    if target is None or target.size == 0 or target.shape[0] < 28 or target.shape[1] < 28:
+        raise ScreenshotError("五星武器图像读取失败，无法识别名称。", "card_crop_invalid")
+    templates = _weapon_edge_templates(reference)
+    if not templates:
+        raise ScreenshotError("五星武器图像没有匹配到任何武器。", "card_no_reference")
+    target_edge = cv2.Canny(cv2.cvtColor(target, cv2.COLOR_BGR2GRAY), 60, 140)
+    if not target_edge.any():
+        raise ScreenshotError("五星武器图像过于模糊，无法识别名称。", "card_features_missing")
+
+    best: dict[str, float] = {}
+    for template in templates:
+        edge = template["edge"]
+        if edge.shape[0] > target_edge.shape[0] or edge.shape[1] > target_edge.shape[1]:
+            continue
+        try:
+            result = cv2.matchTemplate(target_edge, edge, cv2.TM_CCOEFF_NORMED)
+        except cv2.error:
+            continue
+        _min_val, max_val, _min_loc, _max_loc = cv2.minMaxLoc(result)
+        name = template["name"]
+        if max_val > best.get(name, -1.0):
+            best[name] = float(max_val)
+    if not best:
+        raise ScreenshotError("五星武器图像没有匹配到任何武器。", "card_no_reference")
+
+    ranked = sorted(best.items(), key=lambda item: (-item[1], item[0]))
+    top_name, top_score = ranked[0]
+    second_score = ranked[1][1] if len(ranked) > 1 else 0.0
+    if (
+        top_score < WEAPON_EDGE_MIN_SCORE
+        or top_score - second_score < WEAPON_EDGE_MIN_MARGIN
+    ):
+        raise ScreenshotError(
+            "有一张五星武器无法可靠识别，为避免写入错误武器，已停止导入。",
+            "card_unrecognized",
+            f"轮廓匹配分数不足（{top_score:.3f}，次优 {second_score:.3f}）。",
+        )
+
+    entries = [icon for icon in reference.get("weapon_icons") or [] if icon.get("name") == top_name]
+    ids = sorted({str(icon.get("id") or "") for icon in entries if icon.get("id")})
+    display_id = ids[0] if len(ids) == 1 else ""
+    entry = entries[0]
+    return {
+        "name": top_name,
+        "resource_id": display_id,
+        "visual_group": entry.get("group") or "",
+        "alternatives": [],
+        "ambiguous": len(ids) > 1,
+        "image_score": int(round(top_score * 1000)),
+        "image_margin": int(round((top_score - second_score) * 1000)),
+        "reference_kind": "weapon",
+    }
+
+
 def _card_kind(pid: int) -> str:
     return str(POOLS[pid].get("kind") or "character")
 
 
-def _match_cards(img, star_rows: list[dict], pid: int, reference: dict, icon_x0: int, icon_x1: int, pitch: float) -> list[dict]:
+def _review_crop_data_url(crop) -> str:
+    """把待确认的卡片图标编码成 data URL，供前端弹窗展示。"""
+    import cv2
+
+    if crop is None or crop.size == 0:
+        return ""
+    try:
+        enlarged = cv2.resize(crop, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+        ok, buffer = cv2.imencode(".png", enlarged)
+        if not ok:
+            return ""
+        return "data:image/png;base64," + base64.b64encode(buffer.tobytes()).decode("ascii")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _match_cards(
+    img,
+    star_rows: list[dict],
+    pid: int,
+    reference: dict,
+    icon_x0: int,
+    icon_x1: int,
+    pitch: float,
+    *,
+    pool_label: str = "",
+    manual_cards: dict[str, str] | None = None,
+    collect_unresolved: bool = False,
+    unresolved_out: list[dict] | None = None,
+) -> list[dict]:
     import cv2
 
     meta = POOLS[pid]
     kind = _card_kind(pid)
+    kind_label = "武器" if kind == "weapon" else "角色"
+    width = img.shape[1]
     cards = []
-    for row in star_rows:
+    slots: list[dict] = []
+    manual_cards = manual_cards if isinstance(manual_cards, dict) else {}
+    for ordinal, row in enumerate(star_rows, 1):
         y0 = int(row["y0"])
         y1 = int(row["y1"])
+        cy = float(row.get("cy") or ((y0 + y1) / 2.0))
         if row.get("band") is None:
             icon_h = max(20, int(round(pitch * 0.85)))
-            y0 = max(0, int(round(float(row["cy"]) - icon_h / 2)))
+            y0 = max(0, int(round(cy - icon_h / 2)))
             y1 = min(img.shape[0], y0 + icon_h)
-        patch = img[y0:y1, icon_x0:icon_x1]
-        match = _match_card_multiscale(patch, kind, reference)
-        name = match["name"]
-        outcome, is_off, is_up = _outcome_for(pid, name)
-        card = _make_card(match, outcome, is_off, is_up, int(row["pity"]), float(row.get("count_confidence") or 0.0))
-        card["count_confidence"] = float(row.get("count_confidence") or 0.0)
-        cards.append(card)
+        icon_crop = img[y0:y1, icon_x0:icon_x1]
+        pity = int(row["pity"])
+        key = f"{pid}:{ordinal}"
+        manual_raw = manual_cards.get(key)
+        manual_name = manual_raw.strip() if isinstance(manual_raw, str) else ""
+        match: dict | None = None
+        pending: dict | None = None
+        if manual_name:
+            try:
+                match = _manual_card_match(manual_name, kind, reference)
+            except ScreenshotError as exc:
+                if exc.code == "manual_name_invalid":
+                    raise ScreenshotError(
+                        exc.message,
+                        exc.code,
+                        f"{pool_label or meta['name']} · 第 {ordinal} 个{kind_label}",
+                    ) from exc
+                raise
+        else:
+            try:
+                if kind == "weapon" and reference.get("weapon_icons"):
+                    # 轮廓匹配需要留出图标周围的背景和裁切余量，不能只截窄立柱。
+                    left_pad = max(8, int(round(width * 20 / 720)))
+                    right_pad = max(4, int(round(width * 10 / 720)))
+                    half = max(20, int(round(max(pitch, 40.0) * 0.5)))
+                    target = img[
+                        max(0, int(round(cy)) - half):min(img.shape[0], int(round(cy)) + half),
+                        max(0, icon_x0 - left_pad):min(width, icon_x1 + right_pad),
+                    ]
+                    match = _match_weapon_edge(target, reference)
+                else:
+                    patch = img[y0:y1, icon_x0:icon_x1]
+                    match = _match_card_multiscale(patch, kind, reference)
+            except ScreenshotError as exc:
+                if not collect_unresolved or unresolved_out is None:
+                    raise
+                pending = {
+                    "key": key,
+                    "kind": kind,
+                    "kind_label": kind_label,
+                    "pool_id": pid,
+                    "pool_title": pool_label or meta["name"],
+                    "ordinal": ordinal,
+                    "pity": pity,
+                    "image": _review_crop_data_url(icon_crop),
+                    "error_code": exc.code,
+                    "error_detail": exc.detail or exc.message,
+                }
+        if match is not None:
+            outcome, is_off, is_up = _outcome_for(pid, match["name"])
+            card = _make_card(match, outcome, is_off, is_up, pity, float(row.get("count_confidence") or 0.0))
+            card["count_confidence"] = float(row.get("count_confidence") or 0.0)
+            cards.append(card)
+            slots.append({"ordinal": ordinal, "pity": pity, "name": match["name"]})
+        else:
+            slots.append({"ordinal": ordinal, "pity": pity, "name": None, "pending": pending})
+
+    if unresolved_out is not None:
+        for position, slot in enumerate(slots):
+            pending = slot.get("pending")
+            if pending is None:
+                continue
+            before = next(
+                (s for s in reversed(slots[:position]) if s.get("name")),
+                None,
+            )
+            after = next(
+                (s for s in slots[position + 1:] if s.get("name")),
+                None,
+            )
+            before = (
+                {"ordinal": before["ordinal"], "name": before["name"], "pity": before["pity"]}
+                if before else None
+            )
+            after = (
+                {"ordinal": after["ordinal"], "name": after["name"], "pity": after["pity"]}
+                if after else None
+            )
+            if before and after:
+                between = (
+                    f"位于「{before['name']}」（{before['pity']} 抽）与"
+                    f"「{after['name']}」（{after['pity']} 抽）之间"
+                )
+            elif before:
+                between = f"位于「{before['name']}」（{before['pity']} 抽）之后，其后没有已识别的五星"
+            elif after:
+                between = f"位于「{after['name']}」（{after['pity']} 抽）之前，其前没有已识别的五星"
+            else:
+                between = "当前列表中没有其他已识别的五星可用于定位"
+            pending["before"] = before
+            pending["after"] = after
+            pending["description"] = (
+                f"{pending['pool_title']} · 第 {pending['ordinal']} 个{kind_label}"
+                f"（{pending['pity']} 抽），{between}。"
+            )
+            unresolved_out.append(pending)
     return cards
 
 
@@ -797,6 +1066,9 @@ def parse_workshop_summary(
     image_bytes: bytes,
     assets_dir: str | Path,
     captured_at: str | None = None,
+    *,
+    manual_cards: dict[str, str] | None = None,
+    collect_unresolved: bool = False,
 ) -> dict:
     with _PARSE_LOCK:
         img, original_width, original_height = _decode_workshop_image(image_bytes)
@@ -890,11 +1162,25 @@ def parse_workshop_summary(
             value_idx = idx + 1
             confidence = row_values[value_idx][2] if value_idx < len(row_values) else 0.0
             row["count_confidence"] = float(confidence or 0.0)
-        cards = _match_cards(img, star_rows, pid, reference, icon_x0, icon_x1, pitch)
+        unresolved: list[dict] = []
+        cards = _match_cards(
+            img,
+            star_rows,
+            pid,
+            reference,
+            icon_x0,
+            icon_x1,
+            pitch,
+            pool_label=label,
+            manual_cards=manual_cards,
+            collect_unresolved=collect_unresolved,
+            unresolved_out=unresolved,
+        )
         _assign_order(cards)
         _attach_dates(cards, None, now)
 
-        total_pulls = int(sum(int(c.get("pity") or 0) for c in cards) + current)
+        total_count = len(cards) + len(unresolved)
+        total_pulls = int(sum(int(row.get("pity") or 0) for row in star_rows) + current)
         if current < 0 or current > hard:
             raise ScreenshotError(
                 f"卡池“{meta['name']}”的当前保底数值异常，已停止导入。",
@@ -916,7 +1202,7 @@ def parse_workshop_summary(
         ]
         other_labels = [x for x in tab_labels if x and x != label]
         if other_labels or len(row_tabs) > 1:
-            parts = [f"当前识别的是“{label}”页签（{len(cards)} 张五星，{total_pulls} 抽）"]
+            parts = [f"当前识别的是“{label}”页签（{total_count} 张五星，{total_pulls} 抽）"]
             top_bits = []
             if overview.get("total_pulls") is not None:
                 top_bits.append(f"总抽卡数 {overview['total_pulls']} 抽")
@@ -937,6 +1223,10 @@ def parse_workshop_summary(
                 warnings.append(
                     f"卡池“{meta['name']}”含同图多角色素材（如漂泊者属性）：{' / '.join(alternatives)}。历史补充按通用名称记录。"
                 )
+        if unresolved:
+            warnings.append(
+                f"识别到 {len(unresolved)} 张无法确定的五星，需要手动填写名称并核对后才会写入。"
+            )
 
         result = {
             "feature_code": feature_code,
@@ -958,7 +1248,7 @@ def parse_workshop_summary(
                     "total_pulls": total_pulls,
                     "current_pity": current,
                     "cards": cards,
-                    "total": len(cards),
+                    "total": total_count,
                     "source_layout": "workshop_summary",
                     "date_estimated": True,
                     "tab_labels": [
@@ -967,11 +1257,13 @@ def parse_workshop_summary(
                     ],
                 }
             ],
-            "total_cards": len(cards),
+            "total_cards": total_count,
             "warnings": warnings,
             "visual_groups": reference["groups"],
             "overview": overview,
             "layout": "workshop_summary",
             "view_mode": mode,
         }
+        if unresolved:
+            result["unresolved"] = unresolved
         return result

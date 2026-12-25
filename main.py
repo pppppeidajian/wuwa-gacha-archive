@@ -30,6 +30,10 @@ from app.store import Store
 
 log = logging.getLogger("wuwa_archive")
 _MUTEX_HANDLE = None
+# Edge/Chrome 的启动进程可能在把启动参数交接给已有浏览器进程后立即退出；
+# 因此启动成功与否要看应用页面是否真的连接到了本机服务，而不是只看进程是否存活。
+APP_WINDOW_CONNECT_TIMEOUT = 15.0
+APP_WINDOW_CONNECT_POLL = 0.1
 
 
 def base_dir() -> Path:
@@ -180,6 +184,10 @@ def launch_app_window(ctx: AppContext, url: str) -> tuple[str, subprocess.Popen 
     """优先用 Edge/Chrome 的 --app 模式打开独立窗口。返回 (mode, process)。"""
     width, height, x, y = window_geometry()
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    # 页面会在启动时立刻读取 /api/state，因此在打开浏览器前就应设置正确的模式，
+    # 避免页面短暂拿到浏览器回退模式的退出按钮。
+    ctx.desktop_mode = "app-window"
+    ctx.can_shutdown = False
     for browser in find_browsers():
         # 把独立窗口的临时浏览器配置放在 data/.browser_profile 内：
         # 不污染系统 Temp（受限环境下可能无法创建），退出时清理；若上次异常退出残留，
@@ -212,6 +220,7 @@ def launch_app_window(ctx: AppContext, url: str) -> tuple[str, subprocess.Popen 
         ]
         if os.environ.get("WUWA_BROWSER_SANDBOX") == "1":
             args.remove("--no-sandbox")
+        client_baseline = ctx.client_registration_count()
         try:
             proc = subprocess.Popen(
                 args,
@@ -224,24 +233,54 @@ def launch_app_window(ctx: AppContext, url: str) -> tuple[str, subprocess.Popen 
             log.warning("启动应用窗口失败（%s）：%s", browser, exc)
             remove_tree_retry(Path(profile_dir))
             continue
-        # 如果浏览器在启动阶段立刻退出（配置/策略问题），尝试下一个浏览器
-        deadline = time.time() + 2.5
+        # Chromium 可能把窗口交给已有浏览器进程后让本次启动进程提前退出。
+        # 以应用页面真正登记到本地服务作为成功标准，确认后再停止尝试其他浏览器，
+        # 避免同一次启动打开多个应用窗口或额外打开默认浏览器页面。
+        started = time.time()
+        deadline = started + APP_WINDOW_CONNECT_TIMEOUT
         while time.time() < deadline:
-            if proc.poll() is not None:
+            if ctx.client_registration_count() > client_baseline:
                 break
-            time.sleep(0.1)
-        if proc.poll() is None:
-            log.info("应用窗口已启动：browser=%s profile=%s", browser, profile_dir)
+            time.sleep(APP_WINDOW_CONNECT_POLL)
+        if ctx.client_registration_count() > client_baseline:
+            log.info(
+                "应用窗口已启动并连接界面：browser=%s profile=%s，用时 %.1fs",
+                browser,
+                profile_dir,
+                time.time() - started,
+            )
             ctx.desktop_mode = "app-window"
             ctx.can_shutdown = False
             ctx.browser_profile_dir = str(profile_dir)  # type: ignore[attr-defined]
             return "app-window", proc
-        log.warning("应用窗口进程提前退出（%s，code=%s），尝试下一个方式", browser, proc.returncode)
+        log.warning(
+            "应用窗口未在 %.1f 秒内连接界面（%s，进程退出码=%s），尝试下一个方式",
+            APP_WINDOW_CONNECT_TIMEOUT,
+            browser,
+            proc.poll(),
+        )
         remove_tree_retry(Path(profile_dir))
-    webbrowser.open(url)
+    # 先切回浏览器模式，再打开页面，避免页面首次读取状态时拿到应用窗口模式的设置。
     ctx.desktop_mode = "browser"
     ctx.can_shutdown = True
+    webbrowser.open(url)
     return "browser", None
+
+
+def wait_for_ui_exit(ctx: AppContext, proc: subprocess.Popen | None) -> None:
+    """等待界面页面关闭。启动进程可能在页面连接前已交接退出，不能据此结束程序。"""
+    while not ctx.shutdown_event.is_set():
+        time.sleep(0.25)
+    if proc is not None and proc.poll() is None:
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=4)
+        except Exception:  # noqa: BLE001
+            pass
+    log.info("界面页面已关闭，程序退出")
 
 
 def parse_args(argv: list[str] | None = None):
@@ -309,23 +348,9 @@ def run(argv: list[str] | None = None) -> int:
 
         mode, proc = launch_app_window(ctx, url)
         write_runtime(ctx, runtime_path, port)
-        if proc is not None:
-            while proc.poll() is None and not ctx.shutdown_event.is_set():
-                time.sleep(0.25)
-            if ctx.shutdown_event.is_set() and proc.poll() is None:
-                try:
-                    proc.terminate()
-                except OSError:
-                    pass
-                try:
-                    proc.wait(timeout=4)
-                except Exception:  # noqa: BLE001
-                    pass
-            log.info("应用窗口已关闭，程序退出")
-        else:
-            log.info("已使用默认浏览器打开；关闭本窗口或点击页面中的「退出程序」可结束服务")
-            while not ctx.shutdown_event.is_set():
-                time.sleep(0.3)
+        if mode == "browser":
+            log.info("已使用默认浏览器打开；关闭页面或点击页面中的「退出程序」可结束服务")
+        wait_for_ui_exit(ctx, proc)
         return 0
     finally:
         try:
