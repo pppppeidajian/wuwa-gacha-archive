@@ -12,6 +12,7 @@
     records: { kicker: 'LOCAL RECORDS', title: '抽卡记录', desc: '官方逐抽记录与合并后的完整五星历史，最新记录在最前。' },
     data: { kicker: 'LOCAL ARCHIVE', title: '数据管理', desc: '备份、恢复与本地存档；所有记录只保存在这台电脑上。' }
   };
+  const UPDATE_FALLBACK_VIDEO = 'https://www.bilibili.com/video/BV1UsS8z3ELr';
 
   const ICONS = {
     dashboard: '<rect x="3" y="3" width="7" height="9" rx="1.6"/><rect x="14" y="3" width="7" height="5" rx="1.6"/><rect x="14" y="12" width="7" height="9" rx="1.6"/><rect x="3" y="16" width="7" height="5" rx="1.6"/>',
@@ -56,7 +57,8 @@
     arrowUpRight: '<path d="M7 17 17 7M8 7h9v9"/>',
     filter: '<path d="M3 5h18l-7 8v6l-4 2v-8L3 5Z"/>',
     power: '<path d="M12 3v9"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/>',
-    archive: '<rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>'
+    archive: '<rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>',
+    playCircle: '<circle cx="12" cy="12" r="9"/><path d="m10 8 5 4-5 4V8Z"/>'
   };
 
   function icon(name, cls) {
@@ -1789,6 +1791,9 @@
     const latestVersion = info.latest_version || release.version || currentVersion;
     const releasesHome = info.releases_url || (S.data && S.data.update && S.data.update.release_page) || 'https://github.com/pppppeidajian/wuwa-gacha-archive/releases';
     const releasePage = release.html_url || releasesHome;
+    const fallbackVideo = info.fallback_video_url || (S.data && S.data.update && S.data.update.fallback_video_url) || UPDATE_FALLBACK_VIDEO;
+    const fallbackNotice = '<div class="update-fallback">' + icon('info') + '<div><strong>GitHub 无法下载？</strong><span>可以在 B 站视频简介中获取本软件新版本的蓝奏云下载链接。</span></div>' +
+      '<a class="btn btn-sm" href="' + esc(fallbackVideo) + '" target="_blank" rel="noopener noreferrer">' + icon('playCircle') + 'B站视频（蓝奏云下载）</a></div>';
     const closeButton = busy ? '' : '<button class="modal-close" data-action="close-modal" aria-label="关闭">' + icon('x') + '</button>';
     const head = '<div class="modal-head"><div class="modal-logo"><img src="/assets/logo.png" alt="秧秧"></div><div class="modal-head-text"><h2>检查更新</h2><p>只在点击「检查更新」时访问 GitHub 发布页，不会在后台自动检查。</p></div>' + closeButton + '</div>';
     const releaseLink = '<a class="btn" href="' + esc(releasePage) + '" target="_blank" rel="noopener noreferrer">' + icon('external') + '打开发布页</a>';
@@ -1817,6 +1822,7 @@
         '<div class="update-version-flow"><div><span>当前版本</span><strong>v' + esc(currentVersion) + '</strong></div><span class="update-arrow">' + icon('chevronRight') + '</span><div><span>最新版本</span><strong class="gold">v' + esc(latestVersion) + '</strong></div></div>' +
         (metaParts.length ? '<div class="update-meta">' + metaParts.join('') + '</div>' : '') +
         (!canInstall ? '<div class="alert alert-warn" style="margin-top:12px">' + icon('info') + '<div>' + esc(reason) + '</div></div>' : '') +
+        (!canInstall ? fallbackNotice : '') +
         notes +
         '<div class="result-actions">' + actions + '</div>' +
         (canInstall ? '<p class="update-install-hint">' + icon('info') + '<span>点击「立即更新」后会下载更新包，校验 SHA-256 并解压；随后程序会自动关闭、替换文件并重新启动。本地 <code>data</code> 文件夹中的记录会保留。</span></p>' : '');
@@ -1851,7 +1857,8 @@
       else if (canRetryDownload) buttons += '<button class="btn btn-primary" data-action="update-download">' + icon('refresh') + '重试下载</button>';
       body = '<div class="alert alert-error">' + icon('alert') + '<div><strong>' + esc(err.message || '检查更新失败') + '</strong>' +
         (err.detail ? '<div class="alert-detail">' + esc(err.detail) + '</div>' : '') +
-        '<div class="alert-detail">你也可以点击「打开发布页」手动下载 Windows 发布包。手动更新时请保留 data 文件夹。</div></div></div>' +
+        '<div class="alert-detail">也可以点击「打开发布页」手动下载，或打开 B 站视频在简介中获取蓝奏云下载链接。手动更新时请保留 data 文件夹。</div></div></div>' +
+        fallbackNotice +
         '<p class="update-install-hint">' + icon('info') + '<span>本程序不会在后台自动检查更新；网络恢复后手动重新检查即可。</span></p>' +
         '<div class="result-actions">' + buttons + '</div>';
     }
@@ -3052,6 +3059,7 @@
         has_update: Boolean(st.has_update),
         install_supported: Boolean(st.install_supported),
         releases_url: st.releases_url || (S.modal.info && S.modal.info.releases_url) || '',
+        fallback_video_url: st.fallback_video_url || (S.modal.info && S.modal.info.fallback_video_url) || (S.data && S.data.update && S.data.update.fallback_video_url) || UPDATE_FALLBACK_VIDEO,
         release: st.release
       });
     }

@@ -206,6 +206,7 @@ class AppContext:
                 "can_shutdown": bool(self.can_shutdown),
                 "update": {
                     "release_page": self.update_manager.releases_url,
+                    "fallback_video_url": self.update_manager.fallback_video_url,
                     "install_supported": self.update_manager.install_supported(),
                 },
             }

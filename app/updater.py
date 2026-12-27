@@ -31,6 +31,8 @@ GITHUB_OWNER = "pppppeidajian"
 GITHUB_REPO = "wuwa-gacha-archive"
 DEFAULT_API_BASE = f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}"
 DEFAULT_WEB_BASE = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}"
+# 当 GitHub 检查或下载失败时，引导用户到 B 站视频获取蓝奏云下载链接。
+BILIBILI_FALLBACK_URL = "https://www.bilibili.com/video/BV1UsS8z3ELr"
 UPDATE_USER_AGENT = f"WuwaGachaArchive-Updater/{APP_VERSION}"
 CHECK_TIMEOUT = 15
 DOWNLOAD_TIMEOUT = 60
@@ -311,6 +313,7 @@ class UpdateManager:
         can_install: bool | None = None,
         api_base: str | None = None,
         web_base: str | None = None,
+        fallback_video_url: str | None = None,
         exe_name: str | None = None,
     ):
         self.base_dir = Path(base_dir).resolve()
@@ -327,6 +330,11 @@ class UpdateManager:
             or DEFAULT_WEB_BASE
         ).rstrip("/")
         self.releases_url = f"{self.web_base}/releases"
+        self.fallback_video_url = (
+            fallback_video_url
+            or os.environ.get("WUWA_UPDATE_FALLBACK_VIDEO_URL", "").strip()
+            or BILIBILI_FALLBACK_URL
+        )
         self._can_install = can_install
         if exe_name:
             self.exe_name = exe_name
@@ -494,6 +502,7 @@ class UpdateManager:
             "release": dict(self._release) if self._release else None,
             "checked_at": self._checked_at,
             "releases_url": self.releases_url,
+            "fallback_video_url": self.fallback_video_url,
             "message": self._last_message,
         }
 
@@ -510,6 +519,7 @@ class UpdateManager:
             "error": dict(self._error) if self._error else None,
             "message": self._last_message,
             "releases_url": self.releases_url,
+            "fallback_video_url": self.fallback_video_url,
         }
 
     def _fetch_latest_release(self) -> dict:
