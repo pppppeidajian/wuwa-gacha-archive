@@ -21,6 +21,7 @@ from . import APP_NAME, APP_VERSION
 from .official import OfficialImportError, fetch_official_records
 from .screenshot import ScreenshotError, parse_screenshot
 from .store import Store, StoreError
+from .updater import UpdateError, UpdateManager
 
 log = logging.getLogger("wuwa_archive")
 
@@ -65,6 +66,7 @@ class AppContext:
         *,
         desktop_mode: str = "browser",
         can_shutdown: bool = True,
+        update_manager: UpdateManager | None = None,
     ):
         self.store = store
         self.web_dir = web_dir.resolve()
@@ -75,6 +77,13 @@ class AppContext:
         # can_shutdown 决定页面中是否显示「退出程序」按钮。
         self.can_shutdown = can_shutdown
         self.shutdown_event = threading.Event()
+        # 更新安装时由服务端标记原因，主进程据此关闭旧的应用窗口再退出。
+        self.shutdown_reason = ""
+        # 更新管理器只保存待安装版本与下载状态；只有用户点击检查时才访问 GitHub。
+        self.update_manager = update_manager or UpdateManager(
+            base_dir=self.web_dir.parent,
+            data_dir=self.data_dir,
+        )
         # 页面关闭后的自动退出：每个打开的界面页登记一个临时令牌，最后一个页面关闭后
         # 留一段极短宽限时间给刷新/跳转后的新页面重新登记，然后通知主进程退出。
         self.client_shutdown_grace = CLIENT_SHUTDOWN_GRACE_SECONDS
@@ -195,6 +204,10 @@ class AppContext:
                 "desktop_mode": self.desktop_mode,
                 "data_dir": str(self.data_dir),
                 "can_shutdown": bool(self.can_shutdown),
+                "update": {
+                    "release_page": self.update_manager.releases_url,
+                    "install_supported": self.update_manager.install_supported(),
+                },
             }
         )
         return state
@@ -431,6 +444,45 @@ def make_handler(ctx: AppContext):
                 uid = (params.get("uid") or "").strip() or None
                 state = ctx.build_state(uid)
                 self._send_json(200, {"ok": True, "state": state})
+                return
+
+            if path == "/api/update/status" and method == "GET":
+                self._send_json(200, {"ok": True, "update": ctx.update_manager.status()})
+                return
+
+            if path == "/api/update/check" and method == "POST":
+                self._read_json()
+                try:
+                    result = ctx.update_manager.check()
+                except UpdateError as exc:
+                    raise ApiError(exc.status_code, exc.message, exc.code, exc.detail)
+                self._send_json(200, {"ok": True, "update": result})
+                return
+
+            if path == "/api/update/download" and method == "POST":
+                self._read_json()
+                try:
+                    update = ctx.update_manager.start_download()
+                except UpdateError as exc:
+                    raise ApiError(exc.status_code, exc.message, exc.code, exc.detail)
+                self._send_json(200, {"ok": True, "update": update})
+                return
+
+            if path == "/api/update/apply" and method == "POST":
+                self._read_json()
+                try:
+                    result = ctx.update_manager.apply()
+                except UpdateError as exc:
+                    raise ApiError(exc.status_code, exc.message, exc.code, exc.detail)
+                ctx.shutdown_reason = "update"
+                self._send_json(200, {"ok": True, "result": result, "update": ctx.update_manager.status()})
+
+                def _shutdown_after_update() -> None:
+                    # 先让浏览器收到接口响应，再退出服务并由独立安装脚本替换文件。
+                    time.sleep(0.8)
+                    ctx.shutdown_event.set()
+
+                threading.Thread(target=_shutdown_after_update, daemon=True).start()
                 return
 
             if path == "/api/client/active" and method == "POST":

@@ -405,7 +405,8 @@
       '</nav>' +
       '<div class="sidebar-foot">' +
       '<div class="local-card"><div class="local-line">' + icon('shield') + '本地存档已开启</div><div class="local-desc">记录保存在程序目录的 <code>data</code> 文件夹。移动整个文件夹，就能带走全部存档。</div></div>' +
-      '<div class="sidebar-meta"><span>非官方工具 · 本地运行</span><span class="ver">v' + esc(d.version || '1.0.0') + '</span></div>' +
+      '<button class="sidebar-update" data-action="check-update" title="仅在点击时访问 GitHub 发布页，不会在后台自动检查">' + icon('refresh') + '<span>检查更新</span><span class="ver">v' + esc(d.version || '1.0.0') + '</span></button>' +
+      '<div class="sidebar-meta"><span>非官方工具 · 本地运行</span><span>手动更新</span></div>' +
       '</div>' +
       '</aside>';
   }
@@ -1245,6 +1246,16 @@
       '</div>';
     const left = archiveCard + importsCard;
 
+    const releasePage = (d.update && d.update.release_page) || 'https://github.com/pppppeidajian/wuwa-gacha-archive/releases';
+    const updateCard = '<div class="data-card update-card">' +
+      '<div class="data-card-head"><span class="data-icon teal">' + icon('refresh') + '</span><div><h3 class="data-card-title">版本与更新</h3><p class="data-card-sub">只在你点击「检查更新」时访问 GitHub 发布页</p></div></div>' +
+      '<div class="update-current-row"><div><span>当前版本</span><strong>v' + esc(d.version || '1.0.0') + '</strong></div><span class="pill">手动检查</span></div>' +
+      '<p class="update-policy">不会在后台自动检查更新。发现新版本后，更新包会从 GitHub Releases 下载并校验 SHA-256，确认无误后再由本机安装脚本替换程序文件；<code>data</code> 文件夹中的抽卡记录、备份与日志会保留。</p>' +
+      '<div class="data-actions">' +
+      '<button class="btn btn-sm btn-primary" data-action="check-update">' + icon('refresh') + '检查更新</button>' +
+      '<a class="btn btn-sm" href="' + esc(releasePage) + '" target="_blank" rel="noopener noreferrer">' + icon('external') + '打开发布页</a>' +
+      '</div>' +
+      '</div>';
     const accountsCard = '<div class="data-card">' +
       '<div class="data-card-head"><span class="data-icon blue">' + icon('users') + '</span><div><h3 class="data-card-title">账号列表</h3><p class="data-card-sub">不同 UID 的抽卡记录分开保存在同一个本地数据库中</p></div></div>' +
       (accounts.length ? '<div class="account-list">' + accounts.map(renderAccountRow).join('') + '</div>' : '<div class="summary-empty">还没有账号记录。导入官方链接或云鸣潮 JSON 后，会自动建立本地账号。</div>') +
@@ -1265,7 +1276,7 @@
       '</ol>' +
       '<div class="privacy-card">' + icon('shield') + '<div><strong>数据只在本机</strong><p>导入抽卡链接或云鸣潮 JSON 时，程序只把其中的必要参数发送给库洛官方的抽卡记录接口来读取数据，不经过任何第三方服务器。云鸣潮凭证只含 playerId / recordId，程序会自动补全国服接口所需的固定卡池与区服参数。角色头像、武器图标与全部抽卡记录都保存在这个文件夹里，断网也能查看。</p></div></div>' +
       '</div>';
-    const right = accountsCard + defsCard;
+    const right = updateCard + accountsCard + defsCard;
     return '<div class="data-grid"><div>' + left + '</div><div>' + right + '</div></div>';
   }
 
@@ -1310,6 +1321,7 @@
     else if (modal.type === 'poster') inner = renderPosterModal(modal);
     else if (modal.type === 'result') { inner = renderResultModal(modal); sizeClass = ' modal-sm'; }
     else if (modal.type === 'wipe') { inner = renderWipeModal(modal); sizeClass = ' modal-sm'; }
+    else if (modal.type === 'update') { inner = renderUpdateModal(modal); sizeClass = ' modal-update'; }
     root.innerHTML = '<div class="modal-backdrop" data-action="close-modal"><div class="modal' + sizeClass + '" role="dialog" aria-modal="true">' + inner + '</div></div>';
   }
 
@@ -1733,6 +1745,118 @@
       '<input id="wipe-confirm-input" class="wipe-input" autocomplete="off" spellcheck="false" placeholder="输入 ' + esc(uid) + '" value="' + esc(modal.input || '') + '">' +
       '<div class="wipe-actions"><button class="btn" data-action="close-modal"' + (modal.busy ? ' disabled' : '') + '>取消</button><button id="wipe-confirm-btn" class="btn btn-danger"' + (canConfirm ? '' : ' disabled') + ' data-action="confirm-wipe">' + icon('trash') + (modal.busy ? '正在清空…' : '确认清空') + '</button></div>' +
       '</div>';
+  }
+
+  // ================================================================ update modal
+  function updateInlineMarkup(text) {
+    let out = esc(text);
+    out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
+    out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    return out;
+  }
+
+  function renderReleaseNotes(raw) {
+    const lines = String(raw || '').replace(/\r/g, '').split('\n');
+    let out = '';
+    let emitted = 0;
+    for (const line of lines) {
+      const t = line.trim();
+      if (!t) {
+        if (out && !out.endsWith('update-notes-gap"></div>')) out += '<div class="update-notes-gap"></div>';
+        continue;
+      }
+      if (emitted >= 120) break;
+      if (/^#{1,6}\s+/.test(t)) {
+        out += '<h4>' + updateInlineMarkup(t.replace(/^#{1,6}\s+/, '')) + '</h4>';
+      } else if (/^[-*•]\s+/.test(t)) {
+        out += '<div class="update-notes-li">' + icon('chevronRight') + '<span>' + updateInlineMarkup(t.replace(/^[-*•]\s+/, '')) + '</span></div>';
+      } else if (/^\d+\.\s+/.test(t)) {
+        out += '<div class="update-notes-li">' + icon('chevronRight') + '<span>' + updateInlineMarkup(t) + '</span></div>';
+      } else {
+        out += '<div>' + updateInlineMarkup(t) + '</div>';
+      }
+      emitted++;
+    }
+    return out || '<div>这个版本没有附带更新说明，可前往发布页查看。</div>';
+  }
+
+  function renderUpdateModal(modal) {
+    const phase = modal.phase || 'checking';
+    const busy = Boolean(modal.busy);
+    const info = modal.info || {};
+    const release = modal.release || info.release || {};
+    const currentVersion = info.current_version || (S.data && S.data.version) || '';
+    const latestVersion = info.latest_version || release.version || currentVersion;
+    const releasesHome = info.releases_url || (S.data && S.data.update && S.data.update.release_page) || 'https://github.com/pppppeidajian/wuwa-gacha-archive/releases';
+    const releasePage = release.html_url || releasesHome;
+    const closeButton = busy ? '' : '<button class="modal-close" data-action="close-modal" aria-label="关闭">' + icon('x') + '</button>';
+    const head = '<div class="modal-head"><div class="modal-logo"><img src="/assets/logo.png" alt="秧秧"></div><div class="modal-head-text"><h2>检查更新</h2><p>只在点击「检查更新」时访问 GitHub 发布页，不会在后台自动检查。</p></div>' + closeButton + '</div>';
+    const releaseLink = '<a class="btn" href="' + esc(releasePage) + '" target="_blank" rel="noopener noreferrer">' + icon('external') + '打开发布页</a>';
+    let body = '';
+
+    if (phase === 'checking') {
+      body = '<div class="import-loading"><span class="spinner"></span><strong>正在检查 GitHub 发布页</strong><span>正在读取最新稳定版本、更新说明与 Windows 更新包信息…<br>只会在你点击检查时请求 GitHub，程序不会在后台自动检查。</span></div>';
+    } else if (phase === 'latest') {
+      body = '<div class="result-hero"><span class="result-icon">' + icon('check') + '</span><div><h3>当前已是最新版本</h3><p>当前版本 v' + esc(currentVersion) + ' · 最新版本 v' + esc(latestVersion) + '</p></div></div>' +
+        '<div class="alert alert-info">' + icon('info') + '<div><strong>这是手动检查的结果。</strong>程序启动和运行期间不会自动请求 GitHub；下次需要更新时，再点击一次「检查更新」即可。</div></div>' +
+        '<div class="result-actions"><button class="btn" data-action="update-retry-check">' + icon('refresh') + '重新检查</button>' + releaseLink + '<button class="btn btn-primary" data-action="close-modal">关闭</button></div>';
+    } else if (phase === 'available') {
+      const canInstall = Boolean(info.install_supported && release.downloadable);
+      const reason = !info.install_supported
+        ? '当前为源码运行方式，不支持一键自动安装。可以打开发布页下载 Windows 发布包，解压后手动替换程序文件（请保留 data 文件夹）。'
+        : (release.download_note || '这个版本没有可自动安装的 Windows 更新包，请打开发布页手动下载。');
+      const metaParts = [];
+      if (release.published_at) metaParts.push('<span class="pill">' + icon('calendar') + '发布于 ' + esc(fmtLocalIso(release.published_at)) + '</span>');
+      if (release.zip_size) metaParts.push('<span class="pill">' + icon('download') + fmtFileSize(release.zip_size) + '</span>');
+      metaParts.push('<span class="pill">' + icon('shield') + 'SHA-256 校验</span>');
+      const notes = release.notes ? '<div class="update-notes"><div class="update-notes-title">更新内容</div><div class="update-notes-body">' + renderReleaseNotes(release.notes) + '</div></div>' : '';
+      const actions = canInstall
+        ? '<button class="btn" data-action="close-modal">稍后再说</button><a class="btn" href="' + esc(releasePage) + '" target="_blank" rel="noopener noreferrer">' + icon('external') + '发布页</a><button class="btn btn-primary" data-action="update-download">' + icon('download') + '立即更新</button>'
+        : '<button class="btn" data-action="close-modal">关闭</button>' + releaseLink;
+      body = '<div class="result-hero"><span class="result-icon gold">' + icon('download') + '</span><div><h3>发现新版本 <span class="update-version-strong">v' + esc(latestVersion) + '</span></h3><p>' + esc(release.name || ('鸣潮抽卡记录器 v' + latestVersion)) + '</p></div></div>' +
+        '<div class="update-version-flow"><div><span>当前版本</span><strong>v' + esc(currentVersion) + '</strong></div><span class="update-arrow">' + icon('chevronRight') + '</span><div><span>最新版本</span><strong class="gold">v' + esc(latestVersion) + '</strong></div></div>' +
+        (metaParts.length ? '<div class="update-meta">' + metaParts.join('') + '</div>' : '') +
+        (!canInstall ? '<div class="alert alert-warn" style="margin-top:12px">' + icon('info') + '<div>' + esc(reason) + '</div></div>' : '') +
+        notes +
+        '<div class="result-actions">' + actions + '</div>' +
+        (canInstall ? '<p class="update-install-hint">' + icon('info') + '<span>点击「立即更新」后会下载更新包，校验 SHA-256 并解压；随后程序会自动关闭、替换文件并重新启动。本地 <code>data</code> 文件夹中的记录会保留。</span></p>' : '');
+    } else if (['downloading', 'verifying', 'extracting', 'ready', 'applying'].includes(phase)) {
+      const status = modal.updateState || {};
+      const progress = modal.progress || status.progress || {};
+      const downloaded = Number(progress.downloaded) || 0;
+      const total = Number(progress.total) || 0;
+      const hasPercent = progress.percent !== null && progress.percent !== undefined && !Number.isNaN(Number(progress.percent));
+      const percent = hasPercent ? clamp(Number(progress.percent), 0, 100) : null;
+      const labelMap = { downloading: '下载更新包', verifying: '校验更新包', extracting: '解压更新包', ready: '准备安装', applying: '重启并安装' };
+      const label = labelMap[phase] || '处理更新';
+      const indeterminate = ['verifying', 'extracting', 'ready', 'applying'].includes(phase) || percent === null;
+      const message = status.message || (phase === 'downloading' ? '正在下载更新包…' : (phase === 'applying' ? '程序即将退出并自动重启…' : '正在处理更新包…'));
+      const progressMeta = '<div class="update-progress-meta"><span>' + icon('download') + esc(label) + '</span><span>' + (percent !== null ? percent.toFixed(0) + '%' : '') + '</span></div>' +
+        '<div class="update-progress' + (indeterminate ? ' is-indeterminate' : '') + '"><i style="width:' + (percent !== null ? percent : 100) + '%"></i></div>' +
+        (phase === 'downloading' ? '<div class="update-progress-size">已下载 ' + fmtFileSize(downloaded) + (total ? ' / ' + fmtFileSize(total) : '') + '</div>' : '');
+      const stageNote = phase === 'applying'
+        ? '正在退出程序并安装更新，完成后会自动重新启动。请稍候，不要重复打开程序。'
+        : '下载完成后会自动校验 SHA-256、解压并重启安装。请保持程序运行，无需手动操作。';
+      body = '<div class="update-progress-head"><span class="spinner"></span><div><h3>' + esc(label) + ' v' + esc(latestVersion) + '</h3><p>' + esc(message) + '</p></div></div>' +
+        progressMeta +
+        '<p class="update-install-hint">' + icon('info') + '<span>' + esc(stageNote) + '</span></p>';
+    } else {
+      const err = modal.error || {};
+      const isCheck = modal.errorKind === 'check';
+      const isApply = modal.errorKind === 'apply';
+      const canRetryDownload = !isCheck && !isApply && info.install_supported && release.downloadable;
+      let buttons = '<button class="btn" data-action="close-modal">关闭</button>' + releaseLink;
+      if (isCheck) buttons += '<button class="btn btn-primary" data-action="update-retry-check">' + icon('refresh') + '重新检查</button>';
+      else if (isApply) buttons += '<button class="btn btn-primary" data-action="update-apply">' + icon('refresh') + '重试安装</button>';
+      else if (canRetryDownload) buttons += '<button class="btn btn-primary" data-action="update-download">' + icon('refresh') + '重试下载</button>';
+      body = '<div class="alert alert-error">' + icon('alert') + '<div><strong>' + esc(err.message || '检查更新失败') + '</strong>' +
+        (err.detail ? '<div class="alert-detail">' + esc(err.detail) + '</div>' : '') +
+        '<div class="alert-detail">你也可以点击「打开发布页」手动下载 Windows 发布包。手动更新时请保留 data 文件夹。</div></div></div>' +
+        '<p class="update-install-hint">' + icon('info') + '<span>本程序不会在后台自动检查更新；网络恢复后手动重新检查即可。</span></p>' +
+        '<div class="result-actions">' + buttons + '</div>';
+    }
+
+    return head + '<div class="modal-body">' + body + '</div>';
   }
 
   // ================================================================ PNG poster
@@ -2853,6 +2977,205 @@
     }
   }
 
+  // ---------------------------------------------------------------- manual update
+  let updatePollTimer = null;
+
+  function stopUpdatePolling() {
+    if (updatePollTimer !== null) {
+      window.clearTimeout(updatePollTimer);
+      updatePollTimer = null;
+    }
+  }
+
+  function openUpdateModal() {
+    stopUpdatePolling();
+    closePosterLightbox();
+    S.modal = {
+      type: 'update',
+      phase: 'checking',
+      busy: true,
+      info: null,
+      release: null,
+      progress: null,
+      updateState: null,
+      error: null,
+      errorKind: null
+    };
+    renderModal();
+    runUpdateCheck();
+  }
+
+  async function runUpdateCheck() {
+    if (!S.modal || S.modal.type !== 'update') return;
+    stopUpdatePolling();
+    S.modal.phase = 'checking';
+    S.modal.busy = true;
+    S.modal.info = null;
+    S.modal.release = null;
+    S.modal.progress = null;
+    S.modal.updateState = null;
+    S.modal.error = null;
+    S.modal.errorKind = null;
+    renderModal();
+    try {
+      const resp = await api('/api/update/check', { method: 'POST', body: JSON.stringify({}) });
+      if (!S.modal || S.modal.type !== 'update') return;
+      const info = resp.update || {};
+      S.modal.info = info;
+      S.modal.release = info.release || null;
+      S.modal.busy = false;
+      S.modal.phase = info.has_update ? 'available' : 'latest';
+      renderModal();
+    } catch (err) {
+      if (!S.modal || S.modal.type !== 'update') return;
+      S.modal.phase = 'error';
+      S.modal.busy = false;
+      S.modal.errorKind = 'check';
+      S.modal.error = {
+        message: err.message || '检查更新失败',
+        code: err.code || 'check_failed',
+        detail: err.detail || ''
+      };
+      renderModal();
+    }
+  }
+
+  function updateModalFromStatus(st) {
+    if (!S.modal || S.modal.type !== 'update') return;
+    st = st || {};
+    S.modal.updateState = st;
+    if (st.release) {
+      S.modal.release = st.release;
+      S.modal.info = Object.assign({}, S.modal.info || {}, {
+        current_version: st.current_version || (S.modal.info && S.modal.info.current_version) || '',
+        latest_version: st.release.version,
+        has_update: Boolean(st.has_update),
+        install_supported: Boolean(st.install_supported),
+        releases_url: st.releases_url || (S.modal.info && S.modal.info.releases_url) || '',
+        release: st.release
+      });
+    }
+    if (st.progress) S.modal.progress = st.progress;
+    const phase = st.phase || 'idle';
+    if (phase === 'error') {
+      S.modal.phase = 'error';
+      S.modal.busy = false;
+      S.modal.errorKind = 'download';
+      S.modal.error = st.error || { message: st.message || '更新失败', detail: '' };
+    } else if (phase === 'idle') {
+      S.modal.phase = 'latest';
+      S.modal.busy = false;
+    } else if (phase === 'available') {
+      S.modal.phase = 'available';
+      S.modal.busy = false;
+    } else {
+      S.modal.phase = phase;
+      S.modal.busy = true;
+    }
+  }
+
+  function scheduleUpdatePoll(delay) {
+    stopUpdatePolling();
+    updatePollTimer = window.setTimeout(pollUpdateStatus, delay == null ? 500 : delay);
+  }
+
+  async function pollUpdateStatus() {
+    updatePollTimer = null;
+    if (!S.modal || S.modal.type !== 'update') return;
+    try {
+      const resp = await api('/api/update/status');
+      if (!S.modal || S.modal.type !== 'update') return;
+      updateModalFromStatus(resp.update || {});
+      renderModal();
+      if (S.modal.phase === 'error') return;
+      if (S.modal.phase === 'ready') {
+        await applyUpdate();
+        return;
+      }
+      if (S.modal.phase === 'applying') return;
+      scheduleUpdatePoll();
+    } catch (err) {
+      if (!S.modal || S.modal.type !== 'update') return;
+      // 安装完成时本地服务会主动退出；此时不必把正常的重启显示成错误。
+      if (S.modal.phase === 'applying' || S.modal.phase === 'ready') return;
+      S.modal.phase = 'error';
+      S.modal.busy = false;
+      S.modal.errorKind = 'download';
+      S.modal.error = {
+        message: '读取更新状态失败',
+        code: err.code || 'status_failed',
+        detail: err.message || ''
+      };
+      renderModal();
+    }
+  }
+
+  async function startUpdateDownload() {
+    if (!S.modal || S.modal.type !== 'update' || S.modal.busy) return;
+    stopUpdatePolling();
+    S.modal.phase = 'downloading';
+    S.modal.busy = true;
+    S.modal.error = null;
+    S.modal.errorKind = null;
+    S.modal.progress = { downloaded: 0, total: 0, percent: null };
+    S.modal.updateState = { phase: 'downloading', message: '正在准备下载更新包…' };
+    renderModal();
+    try {
+      const resp = await api('/api/update/download', { method: 'POST', body: JSON.stringify({}) });
+      if (!S.modal || S.modal.type !== 'update') return;
+      updateModalFromStatus(resp.update || {});
+      renderModal();
+      if (S.modal.phase === 'error') return;
+      if (S.modal.phase === 'ready') {
+        await applyUpdate();
+        return;
+      }
+      scheduleUpdatePoll(350);
+    } catch (err) {
+      if (!S.modal || S.modal.type !== 'update') return;
+      S.modal.phase = 'error';
+      S.modal.busy = false;
+      S.modal.errorKind = 'download';
+      S.modal.error = {
+        message: err.message || '启动更新失败',
+        code: err.code || 'download_failed',
+        detail: err.detail || ''
+      };
+      renderModal();
+    }
+  }
+
+  async function applyUpdate() {
+    if (!S.modal || S.modal.type !== 'update') return;
+    stopUpdatePolling();
+    S.modal.phase = 'applying';
+    S.modal.busy = true;
+    S.modal.error = null;
+    S.modal.errorKind = null;
+    S.modal.updateState = { phase: 'applying', message: '正在退出并安装更新，程序完成后会自动重新启动。' };
+    renderModal();
+    try {
+      const resp = await api('/api/update/apply', { method: 'POST', body: JSON.stringify({}) });
+      if (!S.modal || S.modal.type !== 'update') return;
+      if (resp.update) {
+        S.modal.updateState = resp.update;
+        S.modal.progress = resp.update.progress || S.modal.progress;
+        renderModal();
+      }
+    } catch (err) {
+      if (!S.modal || S.modal.type !== 'update') return;
+      S.modal.phase = 'error';
+      S.modal.busy = false;
+      S.modal.errorKind = 'apply';
+      S.modal.error = {
+        message: err.message || '启动安装失败',
+        code: err.code || 'apply_failed',
+        detail: err.detail || ''
+      };
+      renderModal();
+    }
+  }
+
   // ---------------------------------------------------------------- modals actions
   function openImportModal(prefill, mode) {
     const m = mode === 'screenshot' ? 'screenshot' : 'link';
@@ -2880,7 +3203,8 @@
 
   function closeModal() {
     if (!S.modal) return;
-    if (S.modal.loading || (S.modal.type === 'wipe' && S.modal.busy)) return;
+    if (S.modal.loading || (S.modal.type === 'wipe' && S.modal.busy) || (S.modal.type === 'update' && S.modal.busy)) return;
+    stopUpdatePolling();
     const previewUrl = S.modal.previewUrl;
     closePosterLightbox();
     S.modal = null;
@@ -3390,6 +3714,10 @@
     switch (action) {
       case 'nav': handleNav(el.dataset.page); break;
       case 'open-import': openImportModal(''); break;
+      case 'check-update': openUpdateModal(); break;
+      case 'update-retry-check': await runUpdateCheck(); break;
+      case 'update-download': await startUpdateDownload(); break;
+      case 'update-apply': await applyUpdate(); break;
       case 'open-import-screenshot': openImportModal('', 'screenshot'); break;
       case 'import-mode': handleImportMode(el.dataset.mode); break;
       case 'screenshot-reset': resetScreenshotModal(); break;
@@ -3521,7 +3849,7 @@
         return;
       }
       if (S.modal) {
-        const busy = S.modal.loading || (S.modal.type === 'wipe' && S.modal.busy);
+        const busy = S.modal.loading || (S.modal.type === 'wipe' && S.modal.busy) || (S.modal.type === 'update' && S.modal.busy);
         if (!busy) closeModal();
       }
     });

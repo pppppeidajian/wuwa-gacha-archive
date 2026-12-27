@@ -267,11 +267,73 @@ def launch_app_window(ctx: AppContext, url: str) -> tuple[str, subprocess.Popen 
     return "browser", None
 
 
+def close_update_browser(ctx: AppContext, proc: subprocess.Popen | None) -> None:
+    """更新安装前关闭应用窗口，避免旧页面与重启后的新窗口同时存在。
+
+    正常关闭时页面由用户/浏览器自行退出；只有程序主动触发更新时才需要这里兜底。
+    """
+    if proc is not None and proc.poll() is None:
+        try:
+            if os.name == "nt":
+                subprocess.run(
+                    ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    stdin=subprocess.DEVNULL,
+                    timeout=8,
+                    check=False,
+                )
+            else:
+                proc.terminate()
+            proc.wait(timeout=2)
+        except Exception:  # noqa: BLE001
+            log.debug("关闭应用窗口启动进程失败", exc_info=True)
+    profile_dir = getattr(ctx, "browser_profile_dir", None)
+    if os.name == "nt" and profile_dir:
+        # 浏览器可能把 --app 窗口交给已有进程后让启动进程提前退出，仅靠 proc 无法关闭窗口。
+        # 使用本次运行专用的临时配置目录匹配，只结束使用该目录的 Edge / Chrome 进程。
+        env = os.environ.copy()
+        env["WUWA_CLOSE_PROFILE"] = str(profile_dir)
+        script = (
+            "$profile = $env:WUWA_CLOSE_PROFILE; "
+            "if ($profile) { "
+            "Get-CimInstance Win32_Process | "
+            "Where-Object { $_.Name -match '^(msedge|chrome|chromium)\\.exe$' -and $_.CommandLine -and "
+            "$_.CommandLine.IndexOf($profile, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } | "
+            "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } }"
+        )
+        powershell = shutil.which("powershell.exe")
+        if not powershell:
+            system_root = os.environ.get("SystemRoot", r"C:\Windows")
+            candidate = Path(system_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+            powershell = str(candidate) if candidate.is_file() else ""
+        if powershell:
+            try:
+                subprocess.run(
+                    [powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+                    env=env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    stdin=subprocess.DEVNULL,
+                    timeout=15,
+                    check=False,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            except Exception:  # noqa: BLE001
+                log.debug("按临时浏览器配置关闭窗口失败", exc_info=True)
+    try:
+        log.info("更新安装前已请求关闭应用窗口")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def wait_for_ui_exit(ctx: AppContext, proc: subprocess.Popen | None) -> None:
     """等待界面页面关闭。启动进程可能在页面连接前已交接退出，不能据此结束程序。"""
     while not ctx.shutdown_event.is_set():
         time.sleep(0.25)
-    if proc is not None and proc.poll() is None:
+    if getattr(ctx, "shutdown_reason", "") == "update":
+        close_update_browser(ctx, proc)
+    elif proc is not None and proc.poll() is None:
         try:
             proc.terminate()
         except OSError:

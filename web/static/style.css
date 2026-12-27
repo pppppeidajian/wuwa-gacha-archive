@@ -948,6 +948,87 @@ img { max-width: 100%; }
 .mt-0 { margin-top: 0 !important; }
 .foot-spacer { height: 8px; }
 
+/* ============================== manual update ============================ */
+.sidebar-update {
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; padding: 0 11px;
+  border-radius: 11px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.025);
+  color: var(--text-2); font-size: 11.5px; font-weight: 700; text-align: left; transition: all 0.16s ease;
+}
+.sidebar-update:hover { color: #fff; border-color: var(--line-strong); background: rgba(255, 255, 255, 0.055); }
+.sidebar-update .ico { width: 14px; height: 14px; flex: none; color: var(--teal); }
+.sidebar-update .ver { margin-left: auto; color: var(--faint); font-family: var(--font-num); font-size: 10.5px; font-weight: 600; }
+
+.update-card { position: relative; overflow: hidden; }
+.update-card::after {
+  content: ""; position: absolute; right: -46px; top: -58px; width: 160px; height: 160px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(95, 214, 200, 0.11), transparent 68%); pointer-events: none;
+}
+.update-current-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 11px 12px; border-radius: 13px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.028);
+}
+.update-current-row span { display: block; color: var(--muted); font-size: 10.5px; }
+.update-current-row strong { display: block; margin-top: 2px; color: var(--gold-strong); font-family: var(--font-num); font-size: 21px; line-height: 1.15; letter-spacing: 0.02em; }
+.update-current-row .pill {
+  display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 99px; border: 1px solid rgba(95, 214, 200, 0.24);
+  background: rgba(95, 214, 200, 0.08); color: var(--teal-strong); font-size: 10px; font-weight: 700; white-space: nowrap;
+}
+.update-policy { margin: 11px 0 0; color: var(--muted); font-size: 11.5px; line-height: 1.75; }
+.update-policy code, .update-install-hint code { color: var(--text-2); font-family: Consolas, "Cascadia Code", monospace; font-size: 10.5px; background: rgba(255, 255, 255, 0.055); padding: 1px 5px; border-radius: 5px; }
+
+.modal.modal-update { width: min(640px, 100%); }
+.update-version-strong { color: var(--gold-strong); font-family: var(--font-num); font-weight: 800; letter-spacing: 0.02em; }
+.update-version-flow {
+  display: flex; align-items: center; justify-content: center; gap: 22px; margin-bottom: 12px; padding: 13px 15px;
+  border-radius: 16px; border: 1px solid var(--line);
+  background: radial-gradient(300px 120px at 50% 0%, rgba(95, 214, 200, 0.08), transparent 70%), rgba(5, 14, 25, 0.42);
+}
+.update-version-flow > div { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 112px; }
+.update-version-flow > div > span { color: var(--faint); font-size: 10px; letter-spacing: 0.05em; }
+.update-version-flow strong { color: var(--text-2); font-family: var(--font-num); font-size: 22px; line-height: 1.2; letter-spacing: 0.02em; }
+.update-version-flow strong.gold { color: var(--gold-strong); }
+.update-arrow { display: inline-flex; color: var(--teal); }
+.update-arrow .ico { width: 20px; height: 20px; }
+.update-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+.update-meta .pill {
+  display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 99px; border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.03); color: var(--muted); font-size: 10.5px; white-space: nowrap;
+}
+.update-meta .pill .ico { width: 11px; height: 11px; flex: none; }
+
+.update-notes { border: 1px solid var(--line); border-radius: 14px; background: rgba(5, 14, 25, 0.42); overflow: hidden; }
+.update-notes-title { padding: 9px 13px; border-bottom: 1px solid var(--line); color: var(--text-2); font-size: 11px; font-weight: 800; letter-spacing: 0.05em; }
+.update-notes-body { max-height: 238px; overflow-y: auto; padding: 9px 13px 12px; color: var(--text-2); font-size: 11.5px; line-height: 1.75; }
+.update-notes-body h4 { margin: 10px 0 4px; color: #f4f9fc; font-size: 12px; font-weight: 800; letter-spacing: 0.02em; }
+.update-notes-body h4:first-child { margin-top: 2px; }
+.update-notes-body strong { color: var(--text); }
+.update-notes-body code { color: var(--gold-strong); font-family: Consolas, "Cascadia Code", monospace; font-size: 10.5px; background: rgba(255, 255, 255, 0.055); padding: 1px 4px; border-radius: 4px; }
+.update-notes-gap { height: 4px; }
+.update-notes-li { display: flex; align-items: flex-start; gap: 6px; }
+.update-notes-li > .ico { width: 11px; height: 11px; flex: none; margin-top: 4px; color: var(--teal); }
+
+.update-install-hint { display: flex; align-items: flex-start; gap: 6px; margin: 12px 0 0; color: var(--muted); font-size: 11px; line-height: 1.7; }
+.update-install-hint > .ico { width: 14px; height: 14px; flex: none; margin-top: 2px; color: var(--teal); }
+.update-progress-head { display: flex; align-items: center; gap: 13px; margin-bottom: 16px; }
+.update-progress-head .spinner { width: 31px; height: 31px; flex: none; margin: 0; border-width: 2.5px; }
+.update-progress-head h3 { margin: 0; color: #f5f9fc; font-size: 17px; font-weight: 800; letter-spacing: 0.03em; }
+.update-progress-head p { margin: 3px 0 0; color: var(--muted); font-size: 11.5px; line-height: 1.6; }
+.update-progress-meta { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 7px; color: var(--text-2); font-size: 11px; font-weight: 700; }
+.update-progress-meta span { display: inline-flex; align-items: center; gap: 6px; }
+.update-progress-meta .ico { width: 13px; height: 13px; color: var(--teal); }
+.update-progress { height: 10px; border-radius: 99px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.07); overflow: hidden; }
+.update-progress i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--teal), var(--gold-strong)); transition: width 0.25s ease; }
+.update-progress.is-indeterminate i { width: 38% !important; animation: updateIndeterminate 1.15s ease-in-out infinite; }
+@keyframes updateIndeterminate { from { transform: translateX(-110%); } to { transform: translateX(310%); } }
+.update-progress-size { margin-top: 6px; color: var(--faint); font-family: var(--font-num); font-size: 10.5px; text-align: right; }
+
+@media (max-width: 560px) {
+  .update-version-flow { gap: 10px; }
+  .update-version-flow > div { min-width: 86px; }
+  .update-version-flow strong { font-size: 19px; }
+  .modal.modal-update .result-actions .btn { flex: 1 1 auto; }
+}
+
 /* ============================== responsive =============================== */
 @media (max-width: 1400px) {
   .kpi-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
