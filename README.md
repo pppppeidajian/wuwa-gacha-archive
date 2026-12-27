@@ -6,6 +6,8 @@
 
 [下载最新发布](https://github.com/pppppeidajian/wuwa-gacha-archive/releases/latest) · [使用说明](docs/使用说明.txt) · [功能介绍](docs/鸣潮抽卡记录器_介绍文档.md)
 
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+
 ## 主要功能
 
 - **长期本地存档**：官方链接、云鸣潮 JSON 和长截图导入的数据都保存在本机；只追加、不覆盖，导入前自动备份。
@@ -85,7 +87,7 @@ LICENSE         源代码许可
 
 ## 许可与声明
 
-除 `assets/` 中的游戏美术资源外，本项目源代码采用 [MIT License](LICENSE) 授权。
+除 `assets/` 中的游戏美术资源外，本项目原创源代码、文档与相关文件采用 [MIT + No Capture License (MITNC-1.1)](LICENSE) 授权（SPDX-License-Identifier: `LicenseRef-MITNC-1.1`）。该许可在 MIT 风格的使用、修改与分发条款之上，附加了针对特定 AI 实验室的排除及文本 / 数据挖掘权利保留条款；它属于 source-available 许可，并非 OSI 开源许可。完整条款以根目录 [LICENSE](LICENSE) 为准。
 
-本工具为非官方粉丝工具，与库洛游戏无任何关联。《鸣潮》及游戏内角色、武器、头像、标识等素材与商标版权归库洛游戏所有；随附的游戏素材仅用于本非商业粉丝工具，不适用 MIT 许可。统计结果基于本地记录，仅供个人参考；请遵守游戏用户协议，不要将本项目或游戏素材用于商业用途。
+本工具为非官方粉丝工具，与库洛游戏无任何关联。《鸣潮》及游戏内角色、武器、头像、标识等素材与商标版权归库洛游戏所有；随附的游戏素材仅用于本非商业粉丝工具，不适用本项目许可。统计结果基于本地记录，仅供个人参考；请遵守游戏用户协议，不要将本项目或游戏素材用于商业用途。
 
