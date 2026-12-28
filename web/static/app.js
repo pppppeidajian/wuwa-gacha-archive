@@ -1324,7 +1324,11 @@
     else if (modal.type === 'result') { inner = renderResultModal(modal); sizeClass = ' modal-sm'; }
     else if (modal.type === 'wipe') { inner = renderWipeModal(modal); sizeClass = ' modal-sm'; }
     else if (modal.type === 'update') { inner = renderUpdateModal(modal); sizeClass = ' modal-update'; }
-    root.innerHTML = '<div class="modal-backdrop" data-action="close-modal"><div class="modal' + sizeClass + '" role="dialog" aria-modal="true">' + inner + '</div></div>';
+    // 更新弹窗在检查结果 / 错误 / 进度阶段之间切换时不要每次重新播放
+    // 淡入和滑入动画；否则页面会随着轮询不断“闪”。
+    const reuseUpdateModal = modal.type === 'update' && Boolean(root.querySelector('.modal.modal-update'));
+    const enterClass = reuseUpdateModal ? ' no-enter' : '';
+    root.innerHTML = '<div class="modal-backdrop' + enterClass + '" data-action="close-modal"><div class="modal' + sizeClass + enterClass + '" role="dialog" aria-modal="true">' + inner + '</div></div>';
   }
 
   function renderImportTabs(modal) {
@@ -1782,6 +1786,64 @@
     return out || '<div>这个版本没有附带更新说明，可前往发布页查看。</div>';
   }
 
+  const UPDATE_PROGRESS_LABELS = {
+    downloading: '下载更新包',
+    verifying: '校验更新包',
+    extracting: '解压更新包',
+    ready: '准备安装',
+    applying: '重启并安装'
+  };
+  const UPDATE_PROGRESS_PHASES = ['downloading', 'verifying', 'extracting', 'ready', 'applying'];
+
+  function updateProgressView(modal) {
+    const phase = modal.phase || 'downloading';
+    const status = modal.updateState || {};
+    const progress = modal.progress || status.progress || {};
+    const downloaded = Number(progress.downloaded) || 0;
+    const total = Number(progress.total) || 0;
+    const hasPercent = progress.percent !== null && progress.percent !== undefined && !Number.isNaN(Number(progress.percent));
+    const percent = hasPercent ? clamp(Number(progress.percent), 0, 100) : null;
+    const label = UPDATE_PROGRESS_LABELS[phase] || '处理更新';
+    const indeterminate = ['verifying', 'extracting', 'ready', 'applying'].includes(phase) || percent === null;
+    const message = status.message || (phase === 'downloading' ? '正在下载更新包…' : (phase === 'applying' ? '程序即将退出并自动重启…' : '正在处理更新包…'));
+    const stageNote = phase === 'applying'
+      ? '正在退出程序并安装更新，完成后会自动重新启动。请稍候，不要重复打开程序。'
+      : '下载完成后会自动校验 SHA-256、解压并重启安装。请保持程序运行，无需手动操作。';
+    const sizeText = phase === 'downloading'
+      ? '已下载 ' + fmtFileSize(downloaded) + (total ? ' / ' + fmtFileSize(total) : '')
+      : '';
+    const info = modal.info || {};
+    const release = modal.release || info.release || {};
+    const latestVersion = info.latest_version || release.version || (S.data && S.data.version) || '';
+    return { phase, label, indeterminate, message, stageNote, percent, sizeText, latestVersion };
+  }
+
+  function refreshUpdateProgress(modal) {
+    if (!modal || !S.modal || S.modal !== modal) return false;
+    const root = document.getElementById('modal-root');
+    if (!root) return false;
+    const title = root.querySelector('[data-update-progress-title]');
+    const message = root.querySelector('[data-update-progress-message]');
+    const labelEl = root.querySelector('[data-update-progress-label]');
+    const percentEl = root.querySelector('[data-update-progress-percent]');
+    const bar = root.querySelector('[data-update-progress-bar]');
+    const sizeEl = root.querySelector('[data-update-progress-size]');
+    const noteEl = root.querySelector('[data-update-progress-note]');
+    if (!title || !message || !labelEl || !percentEl || !bar || !sizeEl || !noteEl) return false;
+    const view = updateProgressView(modal);
+    title.textContent = view.label + ' v' + view.latestVersion;
+    message.textContent = view.message;
+    labelEl.innerHTML = icon('download') + esc(view.label);
+    percentEl.textContent = view.percent !== null ? view.percent.toFixed(0) + '%' : '';
+    bar.classList.toggle('is-indeterminate', view.indeterminate);
+    const barInner = bar.querySelector('i');
+    if (barInner) barInner.style.width = (view.percent !== null ? view.percent : 100) + '%';
+    sizeEl.style.display = view.phase === 'downloading' ? '' : 'none';
+    sizeEl.textContent = view.sizeText;
+    noteEl.textContent = view.stageNote;
+    return true;
+  }
+
   function renderUpdateModal(modal) {
     const phase = modal.phase || 'checking';
     const busy = Boolean(modal.busy);
@@ -1826,26 +1888,15 @@
         notes +
         '<div class="result-actions">' + actions + '</div>' +
         (canInstall ? '<p class="update-install-hint">' + icon('info') + '<span>点击「立即更新」后会下载更新包，校验 SHA-256 并解压；随后程序会自动关闭、替换文件并重新启动。本地 <code>data</code> 文件夹中的记录会保留。</span></p>' : '');
-    } else if (['downloading', 'verifying', 'extracting', 'ready', 'applying'].includes(phase)) {
-      const status = modal.updateState || {};
-      const progress = modal.progress || status.progress || {};
-      const downloaded = Number(progress.downloaded) || 0;
-      const total = Number(progress.total) || 0;
-      const hasPercent = progress.percent !== null && progress.percent !== undefined && !Number.isNaN(Number(progress.percent));
-      const percent = hasPercent ? clamp(Number(progress.percent), 0, 100) : null;
-      const labelMap = { downloading: '下载更新包', verifying: '校验更新包', extracting: '解压更新包', ready: '准备安装', applying: '重启并安装' };
-      const label = labelMap[phase] || '处理更新';
-      const indeterminate = ['verifying', 'extracting', 'ready', 'applying'].includes(phase) || percent === null;
-      const message = status.message || (phase === 'downloading' ? '正在下载更新包…' : (phase === 'applying' ? '程序即将退出并自动重启…' : '正在处理更新包…'));
-      const progressMeta = '<div class="update-progress-meta"><span>' + icon('download') + esc(label) + '</span><span>' + (percent !== null ? percent.toFixed(0) + '%' : '') + '</span></div>' +
-        '<div class="update-progress' + (indeterminate ? ' is-indeterminate' : '') + '"><i style="width:' + (percent !== null ? percent : 100) + '%"></i></div>' +
-        (phase === 'downloading' ? '<div class="update-progress-size">已下载 ' + fmtFileSize(downloaded) + (total ? ' / ' + fmtFileSize(total) : '') + '</div>' : '');
-      const stageNote = phase === 'applying'
-        ? '正在退出程序并安装更新，完成后会自动重新启动。请稍候，不要重复打开程序。'
-        : '下载完成后会自动校验 SHA-256、解压并重启安装。请保持程序运行，无需手动操作。';
-      body = '<div class="update-progress-head"><span class="spinner"></span><div><h3>' + esc(label) + ' v' + esc(latestVersion) + '</h3><p>' + esc(message) + '</p></div></div>' +
-        progressMeta +
-        '<p class="update-install-hint">' + icon('info') + '<span>' + esc(stageNote) + '</span></p>';
+    } else if (UPDATE_PROGRESS_PHASES.includes(phase)) {
+      const view = updateProgressView(modal);
+      const percentText = view.percent !== null ? view.percent.toFixed(0) + '%' : '';
+      const progressWidth = view.percent !== null ? view.percent : 100;
+      body = '<div class="update-progress-head"><span class="spinner"></span><div><h3 data-update-progress-title>' + esc(view.label) + ' v' + esc(latestVersion) + '</h3><p data-update-progress-message>' + esc(view.message) + '</p></div></div>' +
+        '<div class="update-progress-meta"><span data-update-progress-label>' + icon('download') + esc(view.label) + '</span><span data-update-progress-percent>' + percentText + '</span></div>' +
+        '<div class="update-progress' + (view.indeterminate ? ' is-indeterminate' : '') + '" data-update-progress-bar><i style="width:' + progressWidth + '%"></i></div>' +
+        '<div class="update-progress-size" data-update-progress-size' + (view.phase === 'downloading' ? '' : ' style="display:none"') + '>' + esc(view.sizeText) + '</div>' +
+        '<p class="update-install-hint">' + icon('info') + '<span data-update-progress-note>' + esc(view.stageNote) + '</span></p>';
     } else {
       const err = modal.error || {};
       const isCheck = modal.errorKind === 'check';
@@ -3008,7 +3059,8 @@
       error: null,
       errorKind: null
     };
-    renderModal();
+    // runUpdateCheck 会立刻渲染“正在检查”状态；不要先渲染一次再被覆盖，
+    // 否则刚打开的弹窗入口动画会闪一下就被替换。
     runUpdateCheck();
   }
 
@@ -3094,8 +3146,11 @@
       const resp = await api('/api/update/status');
       if (!S.modal || S.modal.type !== 'update') return;
       updateModalFromStatus(resp.update || {});
-      renderModal();
-      if (S.modal.phase === 'error') return;
+      if (S.modal.phase === 'error') {
+        renderModal();
+        return;
+      }
+      if (!refreshUpdateProgress(S.modal)) renderModal();
       if (S.modal.phase === 'ready') {
         await applyUpdate();
         return;
@@ -3132,8 +3187,11 @@
       const resp = await api('/api/update/download', { method: 'POST', body: JSON.stringify({}) });
       if (!S.modal || S.modal.type !== 'update') return;
       updateModalFromStatus(resp.update || {});
-      renderModal();
-      if (S.modal.phase === 'error') return;
+      if (S.modal.phase === 'error') {
+        renderModal();
+        return;
+      }
+      if (!refreshUpdateProgress(S.modal)) renderModal();
       if (S.modal.phase === 'ready') {
         await applyUpdate();
         return;
@@ -3161,14 +3219,14 @@
     S.modal.error = null;
     S.modal.errorKind = null;
     S.modal.updateState = { phase: 'applying', message: '正在退出并安装更新，程序完成后会自动重新启动。' };
-    renderModal();
+    if (!refreshUpdateProgress(S.modal)) renderModal();
     try {
       const resp = await api('/api/update/apply', { method: 'POST', body: JSON.stringify({}) });
       if (!S.modal || S.modal.type !== 'update') return;
       if (resp.update) {
         S.modal.updateState = resp.update;
         S.modal.progress = resp.update.progress || S.modal.progress;
-        renderModal();
+        if (!refreshUpdateProgress(S.modal)) renderModal();
       }
     } catch (err) {
       if (!S.modal || S.modal.type !== 'update') return;
