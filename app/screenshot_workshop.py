@@ -1,8 +1,9 @@
 """新版鸣潮工坊「抽卡总结」长截图解析。
 
 新版页面把全部五星先按卡池分页签（角色唤取 / 武器唤取 / 常驻角色 / 常驻武器 /
-联动角色…），每个页签下用“已垫 N 抽”加一列五星卡片展示完整顺序。卡片使用
-FormationRoleCard 立绘和官方武器图标，不再使用旧版 Q 群面板的 RoleHead 头像。
+联动角色 / 新手唤取 / 新手自选…），每个页签下用“已垫 N 抽”（当前垫抽为 0 时
+可能省略）加一列五星卡片展示完整顺序。卡片使用 FormationRoleCard 立绘和官方
+武器图标，不再使用旧版 Q 群面板的 RoleHead 头像。
 
 这个模块只负责解析；不访问数据库。它复用旧版解析器的 OCR、SIFT 匹配与去重
 辅助函数，但：
@@ -20,7 +21,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from .constants import POOLS
+from .constants import POOLS, STANDARD_CHARACTER_NAMES, STANDARD_WEAPON_NAMES
 from .screenshot import (
     ScreenshotError,
     _PARSE_LOCK,
@@ -196,22 +197,143 @@ def _extract_overview(lines: list[dict]) -> dict:
 def _tab_mapping(text: str) -> dict | None:
     """把新版页面页签文字映射到本地卡池 id。
 
-    新版页签较短（角色唤取、武器唤取、常驻角色、常驻武器、联动角…），
-    但仍兼容 OCR 带出的旧式长称呼。
+    新版页面有两类容易踩坑的变化：
+    - 页签栏可以横向滚动，截图里最左 / 最右的标签可能被裁掉一两个字；
+    - 新手区从旧版单个“新手”拆成了“新手唤取 / 新手自选”等页签。
+
+    因此这里先按完整 / 常见别名判断，再做只匹配唯一卡池的片段兜底；
+    旧版只有“新手”时仍保留歧义标记，避免把合并池误分配到某一个小池。
     """
     s = _compact(text)
-    if not s or len(s) > 8:
+    if not s or len(s) > 20:
         return None
     if re.search(r"[0-9A-Za-z%]", s):
         return None
-    if any(word in s for word in ("总结", "显示", "UP", "每UP", "连歪", "连UP", "十连", "共获得", "具体", "平均", "特征")):
+    if any(
+        word in s
+        for word in (
+            "抽卡总结", "近期版本总结", "卡片显示", "共获得", "具体如下",
+            "总抽卡数", "平均出金", "五星数", "限定五星", "常驻五星",
+            "小保底", "每UP", "连UP", "连歪", "十连", "特征码", "欧皇",
+            "欧气", "感恩唤取角色", "微信公众号", "关注", "鸣潮工坊", "已垫",
+        )
+    ):
         return None
-    if not any(word in s for word in ("角色", "武器", "唤取", "调谐", "精准")) and not s.endswith(("角", "武")):
-        return None
-    # 顶部“欧气”说明文字也会被 OCR 成“感恩唤取角色”，它不是页签。
-    if s == "感恩唤取角色":
+    if not any(word in s for word in ("角色", "武器", "唤取", "调谐", "精准", "新手", "自选", "定向", "联动", "新旅", "忆旅", "常驻")) and not s.endswith(("角", "武")):
         return None
 
+    def item(pid: int, *, ambiguous: bool = False, candidates: list[int] | None = None) -> dict:
+        result = {"pool_id": int(pid), "label": s, "ambiguous": ambiguous}
+        if candidates:
+            result["candidates"] = candidates
+        return result
+
+    # 旧版合并页签：仍无法安全拆分，保留歧义并告诉调用方可能有哪些卡池。
+    if s in {"新手", "新手池"}:
+        return item(5, ambiguous=True, candidates=[5, 6, 7])
+
+    # 完整页签 / 旧式长称呼。
+    exact = {
+        "角色唤取": 1,
+        "角色活动唤取": 1,
+        "角色活动": 1,
+        "角色精准调谐": 1,
+        "限定角色": 1,
+        "武器唤取": 2,
+        "武器活动唤取": 2,
+        "武器活动": 2,
+        "武器精准调谐": 2,
+        "限定武器": 2,
+        "常驻角色": 3,
+        "角色常驻": 3,
+        "角色常驻唤取": 3,
+        "常驻武器": 4,
+        "武器常驻": 4,
+        "武器常驻唤取": 4,
+        # 横向滚动后常见的裁切：常驻武器 → 注武器 / 驻武器。
+        "注武器": 4,
+        "驻武器": 4,
+        "注角色": 3,
+        "驻角色": 3,
+        "新手唤取": 5,
+        "万象新声": 5,
+        "新手自选": 6,
+        "新手自选唤取": 6,
+        "感恩定向": 7,
+        "感恩定向唤取": 7,
+        "感恩唤取": 7,
+        "新手自选唤取(感恩定向唤取)": 7,
+        "新手自选唤取(感恩定向)": 7,
+        "新旅角色": 8,
+        "角色新旅": 8,
+        "角色新旅唤取": 8,
+        "新旅武器": 9,
+        "武器新旅": 9,
+        "武器新旅唤取": 9,
+        "联动角色": 10,
+        "角色联动": 10,
+        "角色联动唤取": 10,
+        "联动武器": 11,
+        "武器联动": 11,
+        "武器联动唤取": 11,
+        "忆旅角色": 12,
+        "角色忆旅": 12,
+        "角色忆旅唤取": 12,
+        "忆旅武器": 13,
+        "武器忆旅": 13,
+        "武器忆旅唤取": 13,
+    }
+    if s in exact:
+        return item(exact[s])
+
+    if "感恩" in s and ("定向" in s or "自选" in s):
+        return item(7)
+
+    canonical = (
+        ("角色唤取", 1),
+        ("角色活动唤取", 1),
+        ("角色精准调谐", 1),
+        ("武器唤取", 2),
+        ("武器活动唤取", 2),
+        ("武器精准调谐", 2),
+        ("常驻角色", 3),
+        ("角色常驻唤取", 3),
+        ("常驻武器", 4),
+        ("武器常驻唤取", 4),
+        ("新手唤取", 5),
+        ("万象新声", 5),
+        ("新手自选", 6),
+        ("新手自选唤取", 6),
+        ("感恩定向", 7),
+        ("感恩定向唤取", 7),
+        ("新旅角色", 8),
+        ("角色新旅唤取", 8),
+        ("新旅武器", 9),
+        ("武器新旅唤取", 9),
+        ("联动角色", 10),
+        ("角色联动唤取", 10),
+        ("联动武器", 11),
+        ("武器联动唤取", 11),
+        ("忆旅角色", 12),
+        ("角色忆旅唤取", 12),
+        ("忆旅武器", 13),
+        ("武器忆旅唤取", 13),
+    )
+    # 页签被裁切时，剩余片段通常仍能唯一确定一个标签。例如“联动角”
+    # 只能匹配“联动角色”，“注武器”只能匹配“常驻武器”。
+    if len(s) >= 3:
+        pids = sorted({pid for label, pid in canonical if s in label or label in s})
+        if len(pids) == 1:
+            return item(pids[0])
+        if len(pids) > 1:
+            return item(pids[0], ambiguous=True, candidates=pids)
+
+    # 兼容旧式长称呼和 OCR 漏字的通用兜底。
+    # 只有“角色”“武器”两字时可能来自任一页签的横向裁切，不能猜成限定池。
+    if s == "角色":
+        return item(1, ambiguous=True, candidates=[1, 3, 8, 10, 12])
+    if s == "武器":
+        return item(2, ambiguous=True, candidates=[2, 4, 9, 11, 13])
     category = ""
     for word in ("常驻", "联动", "新旅", "忆旅", "新手", "感恩"):
         if word in s:
@@ -220,21 +342,19 @@ def _tab_mapping(text: str) -> dict | None:
     char = ("角色" in s) or s.endswith("角")
     weapon = ("武器" in s) or s.endswith("武") or (s.endswith("枪") and "武" in s)
     if not char and not weapon:
-        # “新手”页签本身不写角色/武器。它在新版里可能合并多个新手池，
-        # 不能安全地当作某一个本地新手池导入。
-        if s in {"新手", "新手唤取", "新手自选", "新手自选唤取"}:
-            if s == "新手自选" or "自选" in s:
-                return {"pool_id": 6, "label": s, "ambiguous": True}
-            if category == "新手":
-                return {"pool_id": 5, "label": s, "ambiguous": True}
+        if "新手" in s and "自选" in s:
+            return item(7 if "感恩" in s or "定向" in s else 6, ambiguous="感恩" not in s and "定向" not in s)
+        if "新手" in s:
+            return item(5, ambiguous=True, candidates=[5, 6, 7])
         return None
 
     if category == "感恩":
         base = 7
     elif category == "新手":
         if "自选" in s:
-            return {"pool_id": 6 if "感恩" not in s and "定向" not in s else 7, "label": s, "ambiguous": True}
-        base = 5
+            base = 7 if ("感恩" in s or "定向" in s) else 6
+        else:
+            base = 5
     elif category == "常驻":
         base = 3
     elif category == "联动":
@@ -247,11 +367,11 @@ def _tab_mapping(text: str) -> dict | None:
         base = 1
 
     if base == 7:
-        return {"pool_id": 7, "label": s, "ambiguous": True}
+        return item(7, ambiguous=True)
     if base in (5, 6):
-        return {"pool_id": base, "label": s, "ambiguous": True}
+        return item(base, ambiguous=True, candidates=[5, 6, 7])
     pid = base + (0 if char else 1)
-    return {"pool_id": pid, "label": s, "ambiguous": False}
+    return item(pid)
 
 
 def _tab_candidates(lines: list[dict]) -> list[dict]:
@@ -648,7 +768,12 @@ def _parse_current_pity(text: str, hard: int) -> int | None:
 
 
 def _fill_row_pities(img, rows: list[dict], hard: int, icon_x0: int, icon_x1: int, pitch: float):
-    """给每一行填上抽数。返回 (current_pity, star_pities, row_texts)。"""
+    """给每一行填上抽数。返回 (current_pity, star_pities, row_texts)。
+
+    鸣潮工坊在“已垫 0 抽”（或者当前没有垫抽）时不会显示第一行的“已垫 N 抽”
+    占位行，列表直接从第一张五星开始。此时把 current_pity 记为 0，并把全部
+    行都当作五星行，不能把第一张五星误当成当前垫抽。
+    """
     # 先做一次主裁剪识别，再对失败的行补做多种裁剪/检测文本兜底。
     primary_crops = []
     all_crops = []
@@ -657,12 +782,15 @@ def _fill_row_pities(img, rows: list[dict], hard: int, icon_x0: int, icon_x1: in
         all_crops.append(crops)
         primary_crops.append(crops[0] if crops else None)
     primary_results = _text_rec(primary_crops)
+    first_primary = _compact(primary_results[0][0]) if primary_results else ""
+    first_row_text = _compact(rows[0].get("text") or "") if rows else ""
+    has_current_row = "垫" in first_primary or "垫" in first_row_text
     values: list[tuple[int | None, str, float]] = []
     retry_indices: list[int] = []
     for idx, (text, score) in enumerate(primary_results):
         row = rows[idx]
         raw = _compact(text)
-        if idx == 0:
+        if has_current_row and idx == 0:
             value = _parse_current_pity(raw, hard)
             if value is None:
                 value = _parse_current_pity(row.get("text") or "", hard)
@@ -686,7 +814,7 @@ def _fill_row_pities(img, rows: list[dict], hard: int, icon_x0: int, icon_x1: in
         best_retry: dict[int, tuple[int, str, float]] = {}
         for idx, (text, score) in zip(retry_meta, retry_results):
             raw = _compact(text)
-            if idx == 0:
+            if has_current_row and idx == 0:
                 value = _parse_current_pity(raw, hard)
             else:
                 value = _parse_star_count(raw, score, hard)
@@ -699,7 +827,7 @@ def _fill_row_pities(img, rows: list[dict], hard: int, icon_x0: int, icon_x1: in
                 continue
             row = rows[idx]
             fallback_text = row.get("text") or ""
-            if idx == 0:
+            if has_current_row and idx == 0:
                 value = _parse_current_pity(fallback_text, hard)
             else:
                 value = _parse_star_count(fallback_text, row.get("ocr_score") or 0.0, hard)
@@ -711,7 +839,11 @@ def _fill_row_pities(img, rows: list[dict], hard: int, icon_x0: int, icon_x1: in
                     lines = []
                 for line in lines:
                     t = _compact(line.get("text"))
-                    v = _parse_current_pity(t, hard) if idx == 0 else _parse_star_count(t, line.get("score") or 0.0, hard)
+                    v = (
+                        _parse_current_pity(t, hard)
+                        if (has_current_row and idx == 0)
+                        else _parse_star_count(t, line.get("score") or 0.0, hard)
+                    )
                     if v is not None:
                         value = v
                         break
@@ -722,18 +854,42 @@ def _fill_row_pities(img, rows: list[dict], hard: int, icon_x0: int, icon_x1: in
                     f"第 {idx} 行，文本：{row.get('text') or values[idx][1]!r}",
                 )
             values[idx] = (value, values[idx][1], values[idx][2])
-    if not values or values[0][0] is None:
-        raise ScreenshotError(
-            "没有识别到“已垫 N 抽”的当前保底，已停止导入。",
-            "current_pity_unrecognized",
-        )
-    current = int(values[0][0])
-    star_pities = [int(v[0]) for v in values[1:]]
+    if has_current_row:
+        if not values or values[0][0] is None:
+            raise ScreenshotError(
+                "没有识别到“已垫 N 抽”的当前保底，已停止导入。",
+                "current_pity_unrecognized",
+            )
+        current = int(values[0][0])
+        star_pities = [int(v[0]) for v in values[1:]]
+    else:
+        # 没有“已垫”占位行时，当前垫抽按 0 处理。
+        current = 0
+        star_pities = [int(v[0]) for v in values]
     return current, star_pities, values
 
 
 # ------------------------------------------------------------ card recognition
-def _match_card_multiscale(patch, kind: str, reference: dict) -> dict:
+def _pool_candidate_names(pid: int, kind: str) -> set[str] | None:
+    """返回强制限定候选名的卡池集合，None 表示不限制。
+
+    常驻角色池 / 新手角色池只会出现常驻五星角色；常驻武器池只会出现
+    常驻五星武器。把这些卡池的候选集从全部五星缩小到卡池真实可能产出的
+    集合，可以避免常驻武器被外形相近的限定武器以极小分差抢走匹配。
+    """
+    if kind == "character" and pid in {3, 5, 6, 7}:
+        return set(STANDARD_CHARACTER_NAMES)
+    if kind == "weapon" and pid == 4:
+        return set(STANDARD_WEAPON_NAMES)
+    return None
+
+
+def _match_card_multiscale(
+    patch,
+    kind: str,
+    reference: dict,
+    allowed_names: set[str] | None = None,
+) -> dict:
     """新版小尺寸卡片在 2/3/5 倍放大下联合计分，避免低分辨率立绘被误判。"""
     import cv2
 
@@ -750,6 +906,8 @@ def _match_card_multiscale(patch, kind: str, reference: dict) -> dict:
         raise ScreenshotError("五星卡片图像过于模糊，无法识别名称。", "card_features_missing")
     matcher = cv2.BFMatcher(cv2.NORM_L2)
     refs = [r for r in reference["refs"].get(kind, []) if r.get("des") is not None and len(r.get("des"))]
+    if allowed_names is not None:
+        refs = [r for r in refs if r.get("name") in allowed_names]
     if not refs:
         raise ScreenshotError("五星卡片图像没有匹配到任何角色或武器。", "card_no_reference")
     group_scores: dict[str, int] = {}
@@ -840,12 +998,19 @@ def _weapon_edge_templates(reference: dict) -> list[dict]:
     return templates
 
 
-def _match_weapon_edge(target, reference: dict) -> dict:
+def _match_weapon_edge(
+    target,
+    reference: dict,
+    allowed_names: set[str] | None = None,
+) -> dict:
     """用轮廓模板匹配武器页的一张五星卡片。
 
     武器页的图标非常小，且会被页面放大裁切；只用 SIFT 时，相近色系/形状的
     武器容易互认。轮廓模板在同一组缩放/裁切候选上直接与当前行区域做相关，
     对这批三行/多行小卡片明显更稳定。
+
+    allowed_names 用于常驻武器池：只在常驻五星武器中比较，避免限定武器
+    在极小的分差下被误认成外观相近的常驻武器。
     """
     import cv2
 
@@ -860,6 +1025,8 @@ def _match_weapon_edge(target, reference: dict) -> dict:
 
     best: dict[str, float] = {}
     for template in templates:
+        if allowed_names is not None and template["name"] not in allowed_names:
+            continue
         edge = template["edge"]
         if edge.shape[0] > target_edge.shape[0] or edge.shape[1] > target_edge.shape[1]:
             continue
@@ -945,6 +1112,7 @@ def _match_cards(
     width = img.shape[1]
     cards = []
     slots: list[dict] = []
+    allowed_names = _pool_candidate_names(pid, kind)
     manual_cards = manual_cards if isinstance(manual_cards, dict) else {}
     for ordinal, row in enumerate(star_rows, 1):
         y0 = int(row["y0"])
@@ -983,10 +1151,16 @@ def _match_cards(
                         max(0, int(round(cy)) - half):min(img.shape[0], int(round(cy)) + half),
                         max(0, icon_x0 - left_pad):min(width, icon_x1 + right_pad),
                     ]
-                    match = _match_weapon_edge(target, reference)
+                    if allowed_names is None:
+                        match = _match_weapon_edge(target, reference)
+                    else:
+                        match = _match_weapon_edge(target, reference, allowed_names=allowed_names)
                 else:
                     patch = img[y0:y1, icon_x0:icon_x1]
-                    match = _match_card_multiscale(patch, kind, reference)
+                    if allowed_names is None:
+                        match = _match_card_multiscale(patch, kind, reference)
+                    else:
+                        match = _match_card_multiscale(patch, kind, reference, allowed_names=allowed_names)
             except ScreenshotError as exc:
                 if not collect_unresolved or unresolved_out is None:
                     raise
@@ -1122,10 +1296,15 @@ def parse_workshop_summary(
                 f"页签：{label or active.get('text') or ''}",
             )
         if mapping.get("ambiguous"):
+            candidate_ids = mapping.get("candidates") or []
+            candidate_names = " / ".join(
+                str(POOLS[cid]["name"]) for cid in candidate_ids if cid in POOLS
+            )
+            detail = f"可能对应：{candidate_names}" if candidate_names else "页签可能合并了多个卡池。"
             raise ScreenshotError(
-                f"鸣潮工坊的“{label}”页签可能合并了多个新手卡池，无法自动分配，已停止导入。",
+                f"鸣潮工坊的“{label}”页签无法自动分配到唯一的本地卡池，已停止导入。",
                 "pool_tab_ambiguous",
-                "请使用官方逐抽导入区分新手唤取 / 新手自选 / 感恩定向。",
+                detail + " 请使用官方逐抽导入，或切换到明确的页签后重新截图。",
             )
 
         overview = _extract_overview(header_lines)
@@ -1147,9 +1326,10 @@ def parse_workshop_summary(
         groups, footer_seen = _list_text_groups(img, start_y, pitch)
         rows = _merge_rows(bands, groups, pitch, width)
         pitch = _estimate_pitch(rows, width)
-        # 列表第一行应是“已垫 N 抽”；如果文字检测完全没看见它，仍让第一行按当前保底尝试。
+        # 列表第一行可能是“已垫 N 抽”占位行，也可能因为当前垫抽为 0 而直接省略。
         current, star_pities, row_values = _fill_row_pities(img, rows, hard, icon_x0, icon_x1, pitch)
-        star_rows = rows[1:]
+        has_current_row = len(row_values) == len(star_pities) + 1
+        star_rows = rows[1:] if has_current_row else rows
         if len(star_rows) != len(star_pities) or not star_rows:
             raise ScreenshotError(
                 f"卡池“{meta['name']}”没有识别到五星卡片，已停止导入。",
@@ -1192,6 +1372,10 @@ def parse_workshop_summary(
         warnings.append(
             f"鸣潮工坊总结页没有显示卡池日期范围；时间终点按截图识别时间估算（{now}）。"
         )
+        if not has_current_row:
+            warnings.append(
+                "没有出现“已垫 N 抽”占位行，已按当前垫抽 0 抽计入该页签总抽数；如实际有垫抽，请确认截图是否完整。"
+            )
         if mode == "absent":
             warnings.append("没有识别到“抽卡总结 / 近期版本总结”切换栏；无法确认截图是否处于完整总结视图。")
         if not footer_seen:
@@ -1247,6 +1431,7 @@ def parse_workshop_summary(
                     "compact": False,
                     "total_pulls": total_pulls,
                     "current_pity": current,
+                    "current_pity_row_present": has_current_row,
                     "cards": cards,
                     "total": total_count,
                     "source_layout": "workshop_summary",

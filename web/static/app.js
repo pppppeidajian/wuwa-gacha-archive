@@ -1364,7 +1364,7 @@
     const subtitle = mode === 'screenshot'
       ? (modal.review
         ? '有五星图标无法可靠识别；填写正式名称后会匹配官方素材并继续核对，尚未写入任何数据。'
-        : '支持旧版 Q群面板与新版鸣潮工坊「抽卡总结」长截图；特征码决定写入账号，本地没有该特征码时可新建账号，每个卡池页签需分别截图。')
+        : '支持旧版 Q群面板与新版鸣潮工坊「抽卡总结」长截图；特征码决定写入账号，本地没有该特征码时可新建账号，每个卡池页签需分别截图。当前垫抽为 0 时没有“已垫 N 抽”行也可以识别。')
       : '支持官方抽卡链接与云鸣潮复制的 JSON 凭证。读取全部卡池并增量保存到本地，不经过第三方。';
     return '<div class="modal-head">' +
       '<div class="modal-logo"><img src="/assets/logo.png" alt="秧秧"></div>' +
@@ -1415,7 +1415,7 @@
       : '<div class="shot-account">' + icon('user') + '<div><span>还没有本地账号</span><strong>可直接用截图新建账号</strong></div><div class="shot-account-tip">确认识别结果后会以截图顶部特征码作为账号 UID，新建本地账号并写入当前页签。</div></div>';
     return err +
       '<div class="shot-steps">' +
-      '<div class="shot-step"><span>1</span><p><b>生成完整长图</b><br>在 Q群机器人或鸣潮工坊导出包含顶部资料区的五星历史长图。新版鸣潮工坊请停留在「抽卡总结」，武器/常驻等每个页签分别截图。</p></div>' +
+      '<div class="shot-step"><span>1</span><p><b>生成完整长图</b><br>在 Q群机器人或鸣潮工坊导出包含顶部资料区的五星历史长图。新版鸣潮工坊请停留在「抽卡总结」，武器 / 常驻 / 联动 / 新手等每个页签分别截图，并让当前选中的页签完整显示，避免被横向滚动裁掉。</p></div>' +
       '<div class="shot-step"><span>2</span><p><b>核对特征码</b><br>截图顶部特征码将作为账号 UID；本地没有对应账号时，可在识别结果中确认新建。</p></div>' +
       '<div class="shot-step"><span>3</span><p><b>补全完整历史</b><br>旧五星与总抽数并入完整历史；新版总结页没有日期，时间按识别时间估算。已有五星全部跳过，官方逐抽明细不变。</p></div>' +
       '</div>' +
@@ -1423,7 +1423,7 @@
       accountBlock +
       '<input id="screenshot-file" class="shot-file-input" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp">' +
       '<label class="shot-drop' + (hasFile ? ' has-file' : '') + '" for="screenshot-file">' + dropInner + '</label>' +
-      '<p class="import-note">' + icon('info') + '<span>截图只包含五星卡图、每张五星的抽数、当前保底与汇总（旧版含日期范围），没有单条五星的精确时间或三/四星明细。新版鸣潮工坊一张截图只显示一个卡池页签，其他页签需要分别上传。导入后会补全完整五星历史，但四星 / 三星数量与四星保底仍只按官方逐抽记录统计。</span></p>' +
+      '<p class="import-note">' + icon('info') + '<span>截图只包含五星卡图、每张五星的抽数、当前保底与汇总（旧版含日期范围），没有单条五星的精确时间或三/四星明细。新版鸣潮工坊一张截图只显示一个卡池页签，其他页签需要分别上传；当前垫抽为 0 时页面可能不显示“已垫 N 抽”行，程序会按 0 抽处理。导入后会补全完整五星历史，但四星 / 三星数量与四星保底仍只按官方逐抽记录统计。</span></p>' +
       '<div class="import-actions"><button type="button" class="btn" data-action="close-modal">取消</button><button type="submit" class="btn btn-primary">' + icon('search') + '开始识别</button></div>' +
       '</form>';
   }

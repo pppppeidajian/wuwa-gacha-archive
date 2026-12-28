@@ -167,6 +167,15 @@ STANDARD_CHARACTERS = [
 STANDARD_CHARACTER_IDS = {c["id"] for c in STANDARD_CHARACTERS}
 STANDARD_CHARACTER_NAMES = {c["name"] for c in STANDARD_CHARACTERS}
 
+# 常驻武器池 / 常驻武器自选箱中的五星武器。3.0 起加入「共生武装」系列
+# （镭射切变、源能机锋、相位涟漪、脉冲协臂、玻色星仪），使常驻五星武器
+# 从开服的 5 把增加到 10 把。只用于限制常驻武器池的识别候选集；如果后续
+# 版本再往常驻池加入新的五星武器，需要同步补充这个集合。
+STANDARD_WEAPON_NAMES = {
+    "千古洑流", "停驻之烟", "浩境粼光", "擎渊怒涛", "漪澜浮录",
+    "镭射切变", "源能机锋", "相位涟漪", "脉冲协臂", "玻色星仪",
+}
+
 # 官方 API 返回的 cardPoolType 名称 / 第三方导入文件中的别名 -> 1..13
 POOL_ALIASES: dict[str, int] = {
     # 1 角色活动
