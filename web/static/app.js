@@ -13,6 +13,12 @@
     data: { kicker: 'LOCAL ARCHIVE', title: '数据管理', desc: '备份、恢复与本地存档；所有记录只保存在这台电脑上。' }
   };
   const UPDATE_FALLBACK_VIDEO = 'https://www.bilibili.com/video/BV1UsS8z3ELr';
+  const UPDATE_SOURCE_LABELS = { gitee: 'Gitee', github: 'GitHub' };
+  const UPDATE_DEFAULT_SOURCE = 'gitee';
+  const UPDATE_RELEASE_URLS = {
+    gitee: 'https://gitee.com/pppppeidajian/wuwa-gacha-archive/releases',
+    github: 'https://github.com/pppppeidajian/wuwa-gacha-archive/releases'
+  };
 
   const ICONS = {
     dashboard: '<rect x="3" y="3" width="7" height="9" rx="1.6"/><rect x="14" y="3" width="7" height="5" rx="1.6"/><rect x="14" y="12" width="7" height="9" rx="1.6"/><rect x="3" y="16" width="7" height="5" rx="1.6"/>',
@@ -407,7 +413,7 @@
       '</nav>' +
       '<div class="sidebar-foot">' +
       '<div class="local-card"><div class="local-line">' + icon('shield') + '本地存档已开启</div><div class="local-desc">记录保存在程序目录的 <code>data</code> 文件夹。移动整个文件夹，就能带走全部存档。</div></div>' +
-      '<button class="sidebar-update" data-action="check-update" title="仅在点击时访问 GitHub 发布页，不会在后台自动检查">' + icon('refresh') + '<span>检查更新</span><span class="ver">v' + esc(d.version || '1.0.0') + '</span></button>' +
+      '<button class="sidebar-update" data-action="check-update" title="仅在点击时访问 Gitee / GitHub 发布页，不会在后台自动检查">' + icon('refresh') + '<span>检查更新</span><span class="ver">v' + esc(d.version || '1.0.0') + '</span></button>' +
       '<div class="sidebar-meta"><span>非官方工具 · 本地运行</span><span>手动更新</span></div>' +
       '</div>' +
       '</aside>';
@@ -1248,14 +1254,17 @@
       '</div>';
     const left = archiveCard + importsCard;
 
-    const releasePage = (d.update && d.update.release_page) || 'https://github.com/pppppeidajian/wuwa-gacha-archive/releases';
+    const releasePages = (d.update && d.update.release_pages) || {};
+    const giteeReleasePage = releasePages.gitee || UPDATE_RELEASE_URLS.gitee;
+    const githubReleasePage = releasePages.github || UPDATE_RELEASE_URLS.github;
     const updateCard = '<div class="data-card update-card">' +
-      '<div class="data-card-head"><span class="data-icon teal">' + icon('refresh') + '</span><div><h3 class="data-card-title">版本与更新</h3><p class="data-card-sub">只在你点击「检查更新」时访问 GitHub 发布页</p></div></div>' +
+      '<div class="data-card-head"><span class="data-icon teal">' + icon('refresh') + '</span><div><h3 class="data-card-title">版本与更新</h3><p class="data-card-sub">只在你点击「检查更新」时访问 Gitee / GitHub 发布页</p></div></div>' +
       '<div class="update-current-row"><div><span>当前版本</span><strong>v' + esc(d.version || '1.0.0') + '</strong></div><span class="pill">手动检查</span></div>' +
-      '<p class="update-policy">不会在后台自动检查更新。发现新版本后，更新包会从 GitHub Releases 下载并校验 SHA-256，确认无误后再由本机安装脚本替换程序文件；<code>data</code> 文件夹中的抽卡记录、备份与日志会保留。</p>' +
+      '<p class="update-policy">不会在后台自动检查更新。发现新版本后，默认优先从 Gitee（码云）下载，也可以在更新弹窗中手动切换到 GitHub；更新包会校验 SHA-256，确认无误后再由本机安装脚本替换程序文件；<code>data</code> 文件夹中的抽卡记录、备份与日志会保留。</p>' +
       '<div class="data-actions">' +
       '<button class="btn btn-sm btn-primary" data-action="check-update">' + icon('refresh') + '检查更新</button>' +
-      '<a class="btn btn-sm" href="' + esc(releasePage) + '" target="_blank" rel="noopener noreferrer">' + icon('external') + '打开发布页</a>' +
+      '<a class="btn btn-sm" href="' + esc(giteeReleasePage) + '" target="_blank" rel="noopener noreferrer">' + icon('external') + 'Gitee 发布页</a>' +
+      '<a class="btn btn-sm" href="' + esc(githubReleasePage) + '" target="_blank" rel="noopener noreferrer">' + icon('external') + 'GitHub 发布页</a>' +
       '</div>' +
       '</div>';
     const accountsCard = '<div class="data-card">' +
@@ -1795,6 +1804,45 @@
   };
   const UPDATE_PROGRESS_PHASES = ['downloading', 'verifying', 'extracting', 'ready', 'applying'];
 
+  function updateSourceLabel(source) {
+    return UPDATE_SOURCE_LABELS[source] || UPDATE_SOURCE_LABELS.gitee;
+  }
+
+  function updateSourceFromState() {
+    const preference = S.data && S.data.update && S.data.update.source_preference;
+    return preference === 'github' ? 'github' : UPDATE_DEFAULT_SOURCE;
+  }
+
+  function updateReleasePages() {
+    const pages = (S.data && S.data.update && S.data.update.release_pages) || {};
+    return {
+      gitee: pages.gitee || UPDATE_RELEASE_URLS.gitee,
+      github: pages.github || UPDATE_RELEASE_URLS.github
+    };
+  }
+
+  function renderUpdateSourceBar(modal) {
+    const info = modal.info || {};
+    const preferred = modal.preferredSource || info.source_preference || updateSourceFromState();
+    const preferredLabel = updateSourceLabel(preferred);
+    const used = modal.sourceUsed || info.source_used || (modal.release && modal.release.provider) || (info.release && info.release.provider) || '';
+    const fallback = Boolean(modal.sourceFallback || info.source_fallback || (used && used !== preferred));
+    let effective = '';
+    if (used) {
+      effective = fallback
+        ? '<span class="update-source-effective is-fallback">本次实际使用 ' + esc(updateSourceLabel(used)) + '：' + esc(preferredLabel) + ' 检查失败，已自动回退</span>'
+        : '<span class="update-source-effective">本次使用 ' + esc(updateSourceLabel(used)) + '</span>';
+    }
+    return '<div class="update-source-bar" data-update-source-bar>' +
+      '<div class="update-source-head"><span class="update-source-title">更新来源</span>' + effective + '</div>' +
+      '<div class="update-source-switch" role="group" aria-label="更新来源">' +
+      '<button type="button" class="update-source-btn' + (preferred === 'gitee' ? ' active' : '') + '" data-action="update-source" data-source="gitee" aria-pressed="' + (preferred === 'gitee' ? 'true' : 'false') + '">Gitee <small>优先</small></button>' +
+      '<button type="button" class="update-source-btn' + (preferred === 'github' ? ' active' : '') + '" data-action="update-source" data-source="github" aria-pressed="' + (preferred === 'github' ? 'true' : 'false') + '">GitHub</button>' +
+      '</div>' +
+      '<p class="update-source-hint">默认优先从 Gitee（码云）检查和下载；需要时可手动切换到 GitHub，切换后会重新检查更新。</p>' +
+      '</div>';
+  }
+
   function updateProgressView(modal) {
     const phase = modal.phase || 'downloading';
     const status = modal.updateState || {};
@@ -1849,23 +1897,28 @@
     const busy = Boolean(modal.busy);
     const info = modal.info || {};
     const release = modal.release || info.release || {};
+    const preferredSource = modal.preferredSource || info.source_preference || updateSourceFromState();
+    const preferredLabel = updateSourceLabel(preferredSource);
+    const alternateLabel = preferredSource === 'gitee' ? 'GitHub' : 'Gitee';
+    const releasePages = updateReleasePages();
     const currentVersion = info.current_version || (S.data && S.data.version) || '';
     const latestVersion = info.latest_version || release.version || currentVersion;
-    const releasesHome = info.releases_url || (S.data && S.data.update && S.data.update.release_page) || 'https://github.com/pppppeidajian/wuwa-gacha-archive/releases';
+    const releasesHome = info.releases_url || releasePages[preferredSource] || (S.data && S.data.update && S.data.update.release_page) || releasePages.gitee;
     const releasePage = release.html_url || releasesHome;
     const fallbackVideo = info.fallback_video_url || (S.data && S.data.update && S.data.update.fallback_video_url) || UPDATE_FALLBACK_VIDEO;
-    const fallbackNotice = '<div class="update-fallback">' + icon('info') + '<div><strong>GitHub 无法下载？</strong><span>可以在 B 站视频简介中获取本软件新版本的蓝奏云下载链接。</span></div>' +
+    const sourceBar = (!busy && phase !== 'checking') ? renderUpdateSourceBar(modal) : '';
+    const fallbackNotice = '<div class="update-fallback">' + icon('info') + '<div><strong>Gitee / GitHub 无法下载？</strong><span>可以在 B 站视频简介中获取本软件新版本的蓝奏云下载链接。</span></div>' +
       '<a class="btn btn-sm" href="' + esc(fallbackVideo) + '" target="_blank" rel="noopener noreferrer">' + icon('playCircle') + 'B站视频（蓝奏云下载）</a></div>';
     const closeButton = busy ? '' : '<button class="modal-close" data-action="close-modal" aria-label="关闭">' + icon('x') + '</button>';
-    const head = '<div class="modal-head"><div class="modal-logo"><img src="/assets/logo.png" alt="秧秧"></div><div class="modal-head-text"><h2>检查更新</h2><p>只在点击「检查更新」时访问 GitHub 发布页，不会在后台自动检查。</p></div>' + closeButton + '</div>';
+    const head = '<div class="modal-head"><div class="modal-logo"><img src="/assets/logo.png" alt="秧秧"></div><div class="modal-head-text"><h2>检查更新</h2><p>只在点击「检查更新」时访问 Gitee / GitHub 发布页，不会在后台自动检查。</p></div>' + closeButton + '</div>';
     const releaseLink = '<a class="btn" href="' + esc(releasePage) + '" target="_blank" rel="noopener noreferrer">' + icon('external') + '打开发布页</a>';
     let body = '';
 
     if (phase === 'checking') {
-      body = '<div class="import-loading"><span class="spinner"></span><strong>正在检查 GitHub 发布页</strong><span>正在读取最新稳定版本、更新说明与 Windows 更新包信息…<br>只会在你点击检查时请求 GitHub，程序不会在后台自动检查。</span></div>';
+      body = '<div class="import-loading"><span class="spinner"></span><strong>正在检查 ' + esc(preferredLabel) + ' 发布页</strong><span>正在读取最新稳定版本、更新说明与 Windows 更新包信息…<br>' + (preferredSource === 'gitee' ? '默认优先使用 Gitee；如果 Gitee 暂时无法访问，会自动尝试 GitHub。' : '你已手动选择 GitHub；如果 GitHub 暂时无法访问，会自动尝试 Gitee。') + '程序不会在后台自动检查。</span></div>';
     } else if (phase === 'latest') {
       body = '<div class="result-hero"><span class="result-icon">' + icon('check') + '</span><div><h3>当前已是最新版本</h3><p>当前版本 v' + esc(currentVersion) + ' · 最新版本 v' + esc(latestVersion) + '</p></div></div>' +
-        '<div class="alert alert-info">' + icon('info') + '<div><strong>这是手动检查的结果。</strong>程序启动和运行期间不会自动请求 GitHub；下次需要更新时，再点击一次「检查更新」即可。</div></div>' +
+        '<div class="alert alert-info">' + icon('info') + '<div><strong>这是手动检查的结果。</strong>程序启动和运行期间不会自动请求 Gitee / GitHub；下次需要更新时，再点击一次「检查更新」即可。</div></div>' +
         '<div class="result-actions"><button class="btn" data-action="update-retry-check">' + icon('refresh') + '重新检查</button>' + releaseLink + '<button class="btn btn-primary" data-action="close-modal">关闭</button></div>';
     } else if (phase === 'available') {
       const canInstall = Boolean(info.install_supported && release.downloadable);
@@ -1908,13 +1961,13 @@
       else if (canRetryDownload) buttons += '<button class="btn btn-primary" data-action="update-download">' + icon('refresh') + '重试下载</button>';
       body = '<div class="alert alert-error">' + icon('alert') + '<div><strong>' + esc(err.message || '检查更新失败') + '</strong>' +
         (err.detail ? '<div class="alert-detail">' + esc(err.detail) + '</div>' : '') +
-        '<div class="alert-detail">也可以点击「打开发布页」手动下载，或打开 B 站视频在简介中获取蓝奏云下载链接。手动更新时请保留 data 文件夹。</div></div></div>' +
+        '<div class="alert-detail">也可以切换更新来源后重试，或点击「打开发布页」手动下载；B 站视频简介中也提供蓝奏云下载链接。手动更新时请保留 data 文件夹。</div></div></div>' +
         fallbackNotice +
         '<p class="update-install-hint">' + icon('info') + '<span>本程序不会在后台自动检查更新；网络恢复后手动重新检查即可。</span></p>' +
         '<div class="result-actions">' + buttons + '</div>';
     }
 
-    return head + '<div class="modal-body">' + body + '</div>';
+    return head + '<div class="modal-body">' + sourceBar + body + '</div>';
   }
 
   // ================================================================ PNG poster
@@ -3052,6 +3105,9 @@
       type: 'update',
       phase: 'checking',
       busy: true,
+      preferredSource: updateSourceFromState(),
+      sourceUsed: null,
+      sourceFallback: false,
       info: null,
       release: null,
       progress: null,
@@ -3069,21 +3125,34 @@
     stopUpdatePolling();
     S.modal.phase = 'checking';
     S.modal.busy = true;
+    S.modal.sourceUsed = null;
+    S.modal.sourceFallback = false;
     S.modal.info = null;
     S.modal.release = null;
     S.modal.progress = null;
     S.modal.updateState = null;
     S.modal.error = null;
     S.modal.errorKind = null;
+    const preferredSource = S.modal.preferredSource || updateSourceFromState();
+    S.modal.preferredSource = preferredSource;
     renderModal();
     try {
-      const resp = await api('/api/update/check', { method: 'POST', body: JSON.stringify({}) });
+      const resp = await api('/api/update/check', { method: 'POST', body: JSON.stringify({ source: preferredSource }) });
       if (!S.modal || S.modal.type !== 'update') return;
       const info = resp.update || {};
       S.modal.info = info;
       S.modal.release = info.release || null;
+      S.modal.preferredSource = info.source_preference || preferredSource;
+      S.modal.sourceUsed = info.source_used || (info.release && info.release.provider) || null;
+      S.modal.sourceFallback = Boolean(info.source_fallback);
       S.modal.busy = false;
       S.modal.phase = info.has_update ? 'available' : 'latest';
+      if (S.data && S.data.update) {
+        S.data.update.source_preference = S.modal.preferredSource;
+        if (info.release_pages) S.data.update.release_pages = info.release_pages;
+        if (info.sources) S.data.update.sources = info.sources;
+        if (info.releases_url) S.data.update.release_page = info.releases_url;
+      }
       renderModal();
     } catch (err) {
       if (!S.modal || S.modal.type !== 'update') return;
@@ -3099,10 +3168,29 @@
     }
   }
 
+  function switchUpdateSource(source) {
+    if (!S.modal || S.modal.type !== 'update' || S.modal.busy) return;
+    if (source !== 'gitee' && source !== 'github') return;
+    if ((S.modal.preferredSource || updateSourceFromState()) === source) return;
+    S.modal.preferredSource = source;
+    if (S.data && S.data.update) S.data.update.source_preference = source;
+    runUpdateCheck();
+  }
+
   function updateModalFromStatus(st) {
     if (!S.modal || S.modal.type !== 'update') return;
     st = st || {};
     S.modal.updateState = st;
+    if (st.source_preference) S.modal.preferredSource = st.source_preference;
+    if (st.source_used || (st.release && st.release.provider)) {
+      S.modal.sourceUsed = st.source_used || st.release.provider;
+    }
+    if (typeof st.source_fallback === 'boolean') S.modal.sourceFallback = st.source_fallback;
+    if (S.data && S.data.update) {
+      if (st.source_preference) S.data.update.source_preference = st.source_preference;
+      if (st.release_pages) S.data.update.release_pages = st.release_pages;
+      if (st.sources) S.data.update.sources = st.sources;
+    }
     if (st.release) {
       S.modal.release = st.release;
       S.modal.info = Object.assign({}, S.modal.info || {}, {
@@ -3112,6 +3200,11 @@
         install_supported: Boolean(st.install_supported),
         releases_url: st.releases_url || (S.modal.info && S.modal.info.releases_url) || '',
         fallback_video_url: st.fallback_video_url || (S.modal.info && S.modal.info.fallback_video_url) || (S.data && S.data.update && S.data.update.fallback_video_url) || UPDATE_FALLBACK_VIDEO,
+        source_preference: st.source_preference || (S.modal.info && S.modal.info.source_preference) || '',
+        source_used: st.source_used || st.release.provider || (S.modal.info && S.modal.info.source_used) || '',
+        source_fallback: Boolean(st.source_fallback),
+        sources: st.sources || (S.modal.info && S.modal.info.sources) || [],
+        release_pages: st.release_pages || (S.modal.info && S.modal.info.release_pages) || {},
         release: st.release
       });
     }
@@ -3782,6 +3875,7 @@
       case 'open-import': openImportModal(''); break;
       case 'check-update': openUpdateModal(); break;
       case 'update-retry-check': await runUpdateCheck(); break;
+      case 'update-source': switchUpdateSource(el.dataset.source); break;
       case 'update-download': await startUpdateDownload(); break;
       case 'update-apply': await applyUpdate(); break;
       case 'open-import-screenshot': openImportModal('', 'screenshot'); break;

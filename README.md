@@ -1,10 +1,12 @@
 # 鸣潮抽卡记录器
 
-**本地抽卡存档与统计工具 · Windows 便携版 v2.2.1**
+**本地抽卡存档与统计工具 · Windows 便携版 v2.3.0**
 
 把每一次抽卡留在自己电脑里，不让约 180 天的接口期限抹掉你的记录。
 
-[下载最新发布](https://github.com/pppppeidajian/wuwa-gacha-archive/releases/latest) · [使用说明](docs/使用说明.txt) · [功能介绍](docs/鸣潮抽卡记录器_介绍文档.md)
+[下载最新发布（Gitee）](https://gitee.com/pppppeidajian/wuwa-gacha-archive/releases) · [GitHub Releases](https://github.com/pppppeidajian/wuwa-gacha-archive/releases) · [使用说明](docs/使用说明.txt) · [功能介绍](docs/鸣潮抽卡记录器_介绍文档.md)
+
+GitHub 与 Gitee 同步发布最新版本；程序默认优先从 Gitee（码云）检查更新，也可以在更新弹窗中手动切换到 GitHub。
 
 [![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
 
@@ -21,9 +23,17 @@
 - **PNG 统计长图**：一键导出可在程序内预览的抽卡统计长图。
 - **4.0 素材适配**：补齐 4.0 角色与武器参考图，提升新版总结页长截图的识别覆盖。
 - **更可靠的窗口与退出**：启动时只打开一个 Edge / Chrome 应用窗口；关闭最后一个界面页面后程序自动退出。
-- **手动检查更新**：左侧栏的「检查更新」或「数据管理」页的「版本与更新」卡片；只有点击时才会访问 GitHub 发布页，不在后台自动检查。发现新版本后可一键下载、校验 SHA-256、自动重启并完成安装，本地 `data` 文件夹会保留。更新进度在同一个弹窗中原地刷新，不会反复重建弹窗导致页面闪动。网络或其他原因无法从 GitHub 下载时，更新弹窗除 GitHub 发布页外，还提供 B 站视频入口，可在视频简介中获取新版本蓝奏云下载链接。
+- **手动检查更新**：左侧栏的「检查更新」或「数据管理」页的「版本与更新」卡片；只有点击时才会访问 Gitee / GitHub 发布页，不在后台自动检查。默认优先从 Gitee（码云）检查和下载，也可在更新弹窗中手动切换到 GitHub；任一来源失败时会自动尝试另一个来源。发现新版本后可一键下载、校验 SHA-256、自动重启并完成安装，本地 `data` 文件夹会保留。更新进度在同一个弹窗中原地刷新，不会反复重建弹窗导致页面闪动。两个来源都无法下载时，更新弹窗还提供 B 站视频入口，可在视频简介中获取新版本蓝奏云下载链接。
 
 ## 最近更新
+
+### v2.3.0
+
+- 更新检查与下载默认优先使用 **Gitee（码云）**：Gitee 发布版可从 Gitee Releases 检查并下载，默认不再先访问 GitHub。
+- 更新弹窗新增「更新来源」选择，可手动切换到 **GitHub**；切换后会重新检查版本，并使用对应来源的更新包。
+- 任一来源暂时不可用时会自动回退到另一个来源；Gitee 与 GitHub 发布说明、版本和 SHA-256 校验仍以对应来源实际的发布内容为准。
+- 新增 Gitee Releases 支持（Gitee OpenAPI + Atom 发布页备用），并继续复用原有的 SHA-256 校验、解压检查和自动安装流程。
+- GitHub 与 Gitee 同步发布最新版本；数据管理页同时提供 Gitee 发布页与 GitHub 发布页入口。
 
 ### v2.2.1
 
@@ -66,7 +76,7 @@
 
 ## 下载与运行
 
-1. 打开发布页：[Releases](https://github.com/pppppeidajian/wuwa-gacha-archive/releases/latest)。
+1. 打开发布页：[Gitee 发布页](https://gitee.com/pppppeidajian/wuwa-gacha-archive/releases) / [GitHub Releases](https://github.com/pppppeidajian/wuwa-gacha-archive/releases)。
 2. 下载 Windows 发布包并解压。
 3. 运行 `鸣潮抽卡记录器.exe`。
 
@@ -75,7 +85,7 @@
 - 首次运行截图识别时需要在本地加载 OCR 模型，可能等待几秒到几十秒。
 - exe 目前未做数字签名，首次运行可能出现 SmartScreen 提示；请确认下载来源后放行。
 - 升级或移动程序时，请保留整个程序文件夹；用户的 `data` 文件夹会随程序目录一起迁移。
-- 需要更新时，在程序里点击「检查更新」即可；也可以在 GitHub Releases 手动下载 Windows 发布包，退出程序后解压覆盖程序文件（保留 `data` 文件夹）。无法访问 GitHub 或下载失败时，可在更新弹窗中点击「B站视频（蓝奏云下载）」，在[视频简介](https://www.bilibili.com/video/BV1UsS8z3ELr)中获取新版本蓝奏云下载链接。
+- 需要更新时，在程序里点击「检查更新」即可；默认优先使用 Gitee，也可以在更新弹窗中手动切换到 GitHub。也可以在 Gitee 或 GitHub Releases 手动下载 Windows 发布包，退出程序后解压覆盖程序文件（保留 `data` 文件夹）。无法访问更新源或下载失败时，可在更新弹窗中点击「B站视频（蓝奏云下载）」，在[视频简介](https://www.bilibili.com/video/BV1UsS8z3ELr)中获取新版本蓝奏云下载链接。
 
 ## 从源码运行
 
@@ -95,7 +105,7 @@ python main.py
 - 程序只监听本机 `127.0.0.1`。
 - 导入官方记录时，只把官方抽卡记录查询所需的参数发送到库洛官方接口。
 - 截图识别、总抽数读取与图标匹配都在本机完成，不保存原始截图文件，也不上传截图。
-- 更新检查仅在你点击「检查更新」并确认「立即更新」后访问 GitHub 发布页、更新包与校验文件；不会后台自动检查，也不会上传本地抽卡记录。
+- 更新检查仅在你点击「检查更新」并确认「立即更新」后访问 Gitee / GitHub 发布页、更新包与校验文件；不会后台自动检查，也不会上传本地抽卡记录。
 - 更新弹窗中的 B 站视频 / 蓝奏云入口需要你主动点击后才会在浏览器中打开；程序本身不会自动访问这些第三方网站，也不会上传本地记录。
 - 本地记录保存在 `data/gacha.db`，自动备份位于 `data/backups/`，日志位于 `data/logs/`，更新临时文件位于 `data/updates/`。
 - 请定期备份 `data` 文件夹；不要把包含个人抽卡记录的 `data` 文件夹或截图提交到公开仓库。

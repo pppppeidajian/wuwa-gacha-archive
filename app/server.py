@@ -79,7 +79,7 @@ class AppContext:
         self.shutdown_event = threading.Event()
         # 更新安装时由服务端标记原因，主进程据此关闭旧的应用窗口再退出。
         self.shutdown_reason = ""
-        # 更新管理器只保存待安装版本与下载状态；只有用户点击检查时才访问 GitHub。
+        # 更新管理器只保存待安装版本与下载状态；只有用户点击检查时才访问 Gitee / GitHub。
         self.update_manager = update_manager or UpdateManager(
             base_dir=self.web_dir.parent,
             data_dir=self.data_dir,
@@ -206,6 +206,10 @@ class AppContext:
                 "can_shutdown": bool(self.can_shutdown),
                 "update": {
                     "release_page": self.update_manager.releases_url,
+                    "release_pages": dict(self.update_manager.release_pages),
+                    "default_source": self.update_manager.default_source,
+                    "source_preference": self.update_manager.preferred_source,
+                    "sources": self.update_manager.sources(),
                     "fallback_video_url": self.update_manager.fallback_video_url,
                     "install_supported": self.update_manager.install_supported(),
                 },
@@ -452,9 +456,10 @@ def make_handler(ctx: AppContext):
                 return
 
             if path == "/api/update/check" and method == "POST":
-                self._read_json()
+                body = self._read_json()
+                source = body.get("source") if isinstance(body, dict) else None
                 try:
-                    result = ctx.update_manager.check()
+                    result = ctx.update_manager.check(source)
                 except UpdateError as exc:
                     raise ApiError(exc.status_code, exc.message, exc.code, exc.detail)
                 self._send_json(200, {"ok": True, "update": result})

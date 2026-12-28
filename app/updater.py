@@ -1,6 +1,7 @@
-"""应用内手动更新：检查 GitHub 发布页、下载校验并调用本机安装脚本。
+"""应用内手动更新：优先检查 Gitee 发布页，也可手动切换到 GitHub。
 
 更新检查只会在用户点击「检查更新」时发生，不会在启动或运行过程中自动联网检查。
+下载前会校验 SHA-256，随后交由本机安装脚本替换程序文件。
 """
 from __future__ import annotations
 
@@ -29,9 +30,16 @@ log = logging.getLogger("wuwa_archive")
 
 GITHUB_OWNER = "pppppeidajian"
 GITHUB_REPO = "wuwa-gacha-archive"
+GITEE_OWNER = "pppppeidajian"
+GITEE_REPO = "wuwa-gacha-archive"
 DEFAULT_API_BASE = f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}"
 DEFAULT_WEB_BASE = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}"
-# 当 GitHub 检查或下载失败时，引导用户到 B 站视频获取蓝奏云下载链接。
+DEFAULT_GITEE_API_BASE = f"https://gitee.com/api/v5/repos/{GITEE_OWNER}/{GITEE_REPO}"
+DEFAULT_GITEE_WEB_BASE = f"https://gitee.com/{GITEE_OWNER}/{GITEE_REPO}"
+UPDATE_SOURCES = ("gitee", "github")
+DEFAULT_UPDATE_SOURCE = "gitee"
+UPDATE_SOURCE_LABELS = {"gitee": "Gitee", "github": "GitHub"}
+# 当两个更新源都无法检查和下载时，引导用户到 B 站视频获取蓝奏云下载链接。
 BILIBILI_FALLBACK_URL = "https://www.bilibili.com/video/BV1UsS8z3ELr"
 UPDATE_USER_AGENT = f"WuwaGachaArchive-Updater/{APP_VERSION}"
 CHECK_TIMEOUT = 15
@@ -89,6 +97,20 @@ def is_newer_version(candidate: object, current: object) -> bool:
     return bool(candidate_key and current_key and candidate_key > current_key)
 
 
+def normalize_update_source(raw: object, *, default: str | None = None) -> str | None:
+    """把界面或环境变量中的更新源名称规范为 gitee / github。"""
+    value = str(raw or "").strip().lower()
+    if not value:
+        return default
+    if value in UPDATE_SOURCES:
+        return value
+    if "gitee" in value or "码云" in value:
+        return "gitee"
+    if "github" in value:
+        return "github"
+    return None
+
+
 def _truncate(text: object, limit: int) -> str:
     value = str(text or "").strip()
     if len(value) <= limit:
@@ -126,7 +148,14 @@ def _pick_zip_asset(assets: list[dict], version: str) -> dict | None:
         if "win64" in name.lower():
             return asset
     if len(candidates) == 1:
-        return candidates[0][0]
+        asset, name = candidates[0]
+        lowered = name.lower()
+        is_source_archive = (
+            lowered in {f"v{version}.zip", f"{version}.zip", "source.zip", "source-code.zip"}
+            or lowered.startswith(("source-", "source_"))
+        )
+        if not is_source_archive:
+            return asset
     return None
 
 
@@ -313,6 +342,9 @@ class UpdateManager:
         can_install: bool | None = None,
         api_base: str | None = None,
         web_base: str | None = None,
+        gitee_api_base: str | None = None,
+        gitee_web_base: str | None = None,
+        source: str | None = None,
         fallback_video_url: str | None = None,
         exe_name: str | None = None,
     ):
@@ -329,7 +361,29 @@ class UpdateManager:
             or os.environ.get("WUWA_UPDATE_WEB_BASE", "").strip()
             or DEFAULT_WEB_BASE
         ).rstrip("/")
-        self.releases_url = f"{self.web_base}/releases"
+        self.github_api_base = self.api_base
+        self.github_web_base = self.web_base
+        self.gitee_api_base = (
+            gitee_api_base
+            or os.environ.get("WUWA_UPDATE_GITEE_API_BASE", "").strip()
+            or DEFAULT_GITEE_API_BASE
+        ).rstrip("/")
+        self.gitee_web_base = (
+            gitee_web_base
+            or os.environ.get("WUWA_UPDATE_GITEE_WEB_BASE", "").strip()
+            or DEFAULT_GITEE_WEB_BASE
+        ).rstrip("/")
+        self.default_source = DEFAULT_UPDATE_SOURCE
+        configured_source = source if source is not None else os.environ.get("WUWA_UPDATE_SOURCE", "").strip()
+        normalized_source = normalize_update_source(configured_source, default=self.default_source)
+        if normalized_source is None:
+            log.warning("invalid update source %r, using %s", configured_source, self.default_source)
+            normalized_source = self.default_source
+        self._preferred_source = normalized_source
+        self.release_pages = {
+            "gitee": f"{self.gitee_web_base}/releases",
+            "github": f"{self.web_base}/releases",
+        }
         self.fallback_video_url = (
             fallback_video_url
             or os.environ.get("WUWA_UPDATE_FALLBACK_VIDEO_URL", "").strip()
@@ -354,24 +408,55 @@ class UpdateManager:
         self._last_message = ""
         self._updates_dir = self.data_dir / "updates"
 
+    @property
+    def preferred_source(self) -> str:
+        return self._preferred_source
+
+    @property
+    def releases_url(self) -> str:
+        return self.release_pages.get(self._preferred_source, self.release_pages[self.default_source])
+
+    def sources(self) -> list[dict]:
+        return [
+            {
+                "id": "gitee",
+                "label": UPDATE_SOURCE_LABELS["gitee"],
+                "recommended": True,
+                "releases_url": self.release_pages["gitee"],
+            },
+            {
+                "id": "github",
+                "label": UPDATE_SOURCE_LABELS["github"],
+                "recommended": False,
+                "releases_url": self.release_pages["github"],
+            },
+        ]
+
     # ------------------------------------------------------------ public API
     def install_supported(self) -> bool:
         if self._can_install is not None:
             return bool(self._can_install)
         return bool(getattr(sys, "frozen", False) and os.name == "nt")
 
-    def check(self) -> dict:
-        """访问 GitHub 发布页检查最新稳定版。只有调用此方法才会联网。"""
+    def check(self, source: str | None = None) -> dict:
+        """检查 Gitee 或 GitHub 的最新稳定版；默认优先检查 Gitee。"""
+        requested_source = self._preferred_source
+        if source not in (None, ""):
+            normalized = normalize_update_source(source)
+            if normalized is None:
+                raise UpdateError("更新来源无效，仅支持 Gitee 或 GitHub。", "bad_source", 400)
+            requested_source = normalized
         with self._lock:
             if self._phase in ACTIVE_PHASES:
                 raise UpdateError("正在处理更新，请稍候完成后再检查。", "busy", 409)
             previous_phase = self._phase
         with self._lock:
+            self._preferred_source = requested_source
             self._phase = "checking"
             self._error = None
-            self._last_message = "正在检查 GitHub 发布页…"
+            self._last_message = f"正在检查 {UPDATE_SOURCE_LABELS[requested_source]} 发布页…"
         try:
-            release = self._fetch_latest_release()
+            release = self._fetch_latest_release(requested_source)
             has_update = is_newer_version(release["version"], self.current_version)
             checked_at = _now_iso()
             with self._lock:
@@ -386,11 +471,13 @@ class UpdateManager:
                     f"发现新版本 v{release['version']}" if has_update else f"当前已是最新版本 v{self.current_version}"
                 )
             log.info(
-                "update check current=%s latest=%s has_update=%s source=%s",
+                "update check current=%s latest=%s has_update=%s provider=%s method=%s source_preference=%s",
                 self.current_version,
                 release["version"],
                 has_update,
+                release.get("provider"),
                 release.get("source"),
+                requested_source,
             )
             return self._check_result_locked()
         except UpdateError as exc:
@@ -421,7 +508,7 @@ class UpdateManager:
             if self._phase == "ready":
                 return self.status()
             if not self._release or not self._has_update:
-                raise UpdateError("请先检查 GitHub 上是否有新版本。", "not_checked", 400)
+                raise UpdateError("请先检查更新源上是否有新版本。", "not_checked", 400)
             if not self.install_supported():
                 raise UpdateError(
                     "当前运行方式不支持一键自动安装。请打开发布页下载 Windows 发布包，解压后手动替换程序文件（保留 data 文件夹）。",
@@ -493,6 +580,24 @@ class UpdateManager:
         }
 
     # ------------------------------------------------------------ checking
+    def _source_metadata_locked(self) -> dict:
+        provider = str(self._release.get("provider") or "") if self._release else ""
+        used = provider or None
+        return {
+            "source_preference": self._preferred_source,
+            "source_used": used,
+            "source_fallback": bool(used and used != self._preferred_source),
+            "default_source": self.default_source,
+            "release_pages": dict(self.release_pages),
+            "sources": self.sources(),
+        }
+
+    def _effective_releases_url_locked(self) -> str:
+        provider = self._release.get("provider") if self._release else None
+        if provider in self.release_pages:
+            return self.release_pages[provider]
+        return self.releases_url
+
     def _check_result_locked(self) -> dict:
         return {
             "current_version": self.current_version,
@@ -501,9 +606,10 @@ class UpdateManager:
             "install_supported": self.install_supported(),
             "release": dict(self._release) if self._release else None,
             "checked_at": self._checked_at,
-            "releases_url": self.releases_url,
+            "releases_url": self._effective_releases_url_locked(),
             "fallback_video_url": self.fallback_video_url,
             "message": self._last_message,
+            **self._source_metadata_locked(),
         }
 
     def _status_locked(self) -> dict:
@@ -518,15 +624,55 @@ class UpdateManager:
             "progress": dict(self._progress),
             "error": dict(self._error) if self._error else None,
             "message": self._last_message,
-            "releases_url": self.releases_url,
+            "releases_url": self._effective_releases_url_locked(),
             "fallback_video_url": self.fallback_video_url,
+            **self._source_metadata_locked(),
         }
 
-    def _fetch_latest_release(self) -> dict:
-        api_error: UpdateError | None = None
+    def _fetch_latest_release(self, preferred_source: str) -> dict:
+        failures: list[str] = []
+        for provider in (preferred_source, *[s for s in UPDATE_SOURCES if s != preferred_source]):
+            label = UPDATE_SOURCE_LABELS.get(provider, provider)
+            try:
+                release = self._fetch_provider_release(provider)
+            except UpdateError as exc:
+                failures.append(f"{label}: {exc.message}")
+                log.warning("%s update check failed: %s", label, exc.message)
+                continue
+            if provider != preferred_source:
+                log.info("update source fallback preferred=%s used=%s", preferred_source, provider)
+            return release
+        raise UpdateError(
+            "无法检查更新：暂时连不上 Gitee 和 GitHub 发布页。请检查网络后重试，或点击「打开发布页」手动下载。",
+            "check_failed",
+            502,
+            "; ".join(failures)[:500],
+        )
+
+    def _fetch_provider_release(self, provider: str) -> dict:
+        if provider == "gitee":
+            api_error: UpdateError | None = None
+            try:
+                payload = self._get_json(f"{self.gitee_api_base}/releases/latest", provider="gitee")
+                return self._release_from_api(payload, provider="gitee")
+            except UpdateError as exc:
+                api_error = exc
+                log.warning("Gitee API update check failed, trying release atom feed: %s", exc.message)
+            try:
+                return self._release_from_gitee_atom()
+            except UpdateError as exc:
+                detail = f"API: {api_error.message if api_error else 'unknown'}; 发布页: {exc.message}"
+                raise UpdateError(
+                    "无法检查更新：暂时连不上 Gitee 发布页。请检查网络后重试，或点击「打开发布页」手动下载。",
+                    "gitee_check_failed",
+                    502,
+                    detail,
+                ) from exc
+
+        api_error = None
         try:
-            payload = self._get_json(f"{self.api_base}/releases/latest")
-            return self._release_from_api(payload)
+            payload = self._get_json(f"{self.api_base}/releases/latest", provider="github")
+            return self._release_from_api(payload, provider="github")
         except UpdateError as exc:
             api_error = exc
             log.warning("GitHub API update check failed, trying release atom feed: %s", exc.message)
@@ -536,20 +682,22 @@ class UpdateManager:
             detail = f"API: {api_error.message if api_error else 'unknown'}; 发布页: {exc.message}"
             raise UpdateError(
                 "无法检查更新：暂时连不上 GitHub 发布页。请检查网络后重试，或点击「打开发布页」手动下载。",
-                "check_failed",
+                "github_check_failed",
                 502,
                 detail,
             ) from exc
 
-    def _release_from_api(self, payload: object) -> dict:
+    def _release_from_api(self, payload: object, provider: str = "github") -> dict:
+        label = UPDATE_SOURCE_LABELS.get(provider, "更新源")
+        web_base = self.gitee_web_base if provider == "gitee" else self.web_base
         if not isinstance(payload, dict):
-            raise UpdateError("GitHub 返回了无法识别的版本信息。", "bad_release", 502)
+            raise UpdateError(f"{label} 返回了无法识别的版本信息。", "bad_release", 502)
         if payload.get("draft") or payload.get("prerelease"):
-            raise UpdateError("GitHub 当前没有可用的稳定版本。", "not_stable", 502)
+            raise UpdateError(f"{label} 当前没有可用的稳定版本。", "not_stable", 502)
         tag = str(payload.get("tag_name") or "").strip()
         version = normalize_version(tag)
         if not version:
-            raise UpdateError("GitHub 返回的版本号格式无法识别。", "bad_version", 502)
+            raise UpdateError(f"{label} 返回的版本号格式无法识别。", "bad_version", 502)
         title = str(payload.get("name") or f"鸣潮抽卡记录器 v{version}").strip()
         assets = payload.get("assets")
         assets = assets if isinstance(assets, list) else []
@@ -580,7 +728,7 @@ class UpdateManager:
             download_note = ""
         html_url = str(payload.get("html_url") or "").strip()
         if not html_url:
-            html_url = f"{self.web_base}/releases/tag/{urllib.parse.quote(tag, safe='')}"
+            html_url = f"{web_base}/releases/tag/{urllib.parse.quote(tag, safe='')}"
         return {
             "version": version,
             "tag": tag,
@@ -596,6 +744,7 @@ class UpdateManager:
             "downloadable": bool(zip_asset and (sha256 or checksum_url)),
             "download_note": download_note,
             "source": "api",
+            "provider": provider,
         }
 
     def _release_from_atom(self) -> dict:
@@ -605,6 +754,7 @@ class UpdateManager:
             url,
             timeout=CHECK_TIMEOUT,
             accept="application/atom+xml, application/xml;q=0.9, */*;q=0.5",
+            provider="github",
         )
         try:
             root = ET.fromstring(text.encode("utf-8"))
@@ -658,8 +808,77 @@ class UpdateManager:
                 "downloadable": True,
                 "download_note": "",
                 "source": "atom",
+                "provider": "github",
             }
         raise UpdateError("发布页中没有找到带版本号的稳定版本。", "no_release", 502)
+
+    def _release_from_gitee_atom(self) -> dict:
+        """Gitee API 不可用时，退回到 releases?format=atom。"""
+        url = f"{self.gitee_web_base}/releases?format=atom"
+        text = self._get_text(
+            url,
+            timeout=CHECK_TIMEOUT,
+            accept="application/atom+xml, application/xml;q=0.9, */*;q=0.5",
+            provider="gitee",
+        )
+        try:
+            root = ET.fromstring(text.encode("utf-8"))
+        except ET.ParseError as exc:
+            raise UpdateError("Gitee 发布页内容无法解析。", "bad_atom", 502, str(exc)[:200]) from exc
+        ns = {"atom": "http://www.w3.org/2005/Atom"}
+        entries = root.findall("atom:entry", ns)
+        if not entries:
+            raise UpdateError("Gitee 发布页还没有发布版本。", "no_release", 502)
+        for entry in entries:
+            href = ""
+            for link in entry.findall("atom:link", ns):
+                candidate = str(link.get("href") or "")
+                if "/releases/" in candidate and "/tree/" not in candidate:
+                    href = candidate
+                    break
+            if not href:
+                continue
+            path = urllib.parse.urlsplit(href).path
+            tail = path.split("/releases/", 1)[-1].strip("/")
+            if tail.startswith("tag/"):
+                tail = tail[4:]
+            tag = urllib.parse.unquote(tail.rsplit("/", 1)[-1]) if tail else ""
+            title = str(entry.findtext("atom:title", default="", namespaces=ns) or "").strip()
+            version = normalize_version(tag) or normalize_version(title)
+            if not tag or not version or re.search(r"(?:^|[-_.])(alpha|beta|rc|pre)(?:[-_.]|$)", tag, re.I):
+                continue
+            content_el = entry.find("atom:content", ns)
+            content_raw = ""
+            if content_el is not None:
+                content_raw = "".join(content_el.itertext())
+            notes = self._atom_html_to_text(content_raw)
+            asset_name = f"wuwa-gacha-recorder-v{version}-win64.zip"
+            encoded_tag = urllib.parse.quote(tag, safe="")
+            zip_url = f"{self.gitee_web_base}/releases/download/{encoded_tag}/{urllib.parse.quote(asset_name)}"
+            checksum_url = f"{self.gitee_web_base}/releases/download/{encoded_tag}/SHA256SUMS.txt"
+            return {
+                "version": version,
+                "tag": tag,
+                "name": f"鸣潮抽卡记录器 v{version}",
+                "notes": _truncate(notes, RELEASE_NOTES_LIMIT),
+                "published_at": str(
+                    entry.findtext("atom:update", default="", namespaces=ns)
+                    or entry.findtext("atom:updated", default="", namespaces=ns)
+                    or entry.findtext("atom:published", default="", namespaces=ns)
+                    or ""
+                ),
+                "html_url": f"{self.gitee_web_base}/releases/tag/{encoded_tag}",
+                "zip_name": asset_name,
+                "zip_url": zip_url,
+                "zip_size": None,
+                "sha256": None,
+                "checksum_url": checksum_url,
+                "downloadable": True,
+                "download_note": "",
+                "source": "atom",
+                "provider": "gitee",
+            }
+        raise UpdateError("Gitee 发布页中没有找到带版本号的稳定版本。", "no_release", 502)
 
     @staticmethod
     def _atom_html_to_text(raw: str) -> str:
@@ -677,6 +896,8 @@ class UpdateManager:
     # ------------------------------------------------------------ downloading
     def _download_worker(self, release: dict) -> None:
         try:
+            provider = str(release.get("provider") or self._preferred_source or "gitee")
+            label = UPDATE_SOURCE_LABELS.get(provider, "更新源")
             expected_sha = str(release.get("sha256") or "").strip().lower()
             if not expected_sha:
                 self._set_phase("downloading", "正在读取更新包校验信息…")
@@ -690,7 +911,7 @@ class UpdateManager:
             self._updates_dir.mkdir(parents=True, exist_ok=True)
             self._clean_workdirs()
             zip_path = self._updates_dir / "package.zip"
-            self._set_phase("downloading", "正在从 GitHub 下载更新包…")
+            self._set_phase("downloading", f"正在从 {label} 下载更新包…")
             self._download_zip(release, zip_path, expected_sha)
             self._set_phase("verifying", "正在校验更新包…")
             verify_hash = self._sha256_file(zip_path)
@@ -757,7 +978,12 @@ class UpdateManager:
         if not url:
             return ""
         try:
-            text = self._get_text(url, timeout=CHECK_TIMEOUT, accept="text/plain, */*;q=0.5")
+            text = self._get_text(
+                url,
+                timeout=CHECK_TIMEOUT,
+                accept="text/plain, */*;q=0.5",
+                provider=str(release.get("provider") or self._preferred_source or "gitee"),
+            )
         except UpdateError as exc:
             raise UpdateError(
                 "无法读取更新包的 SHA-256 校验文件，请稍后重试或打开发布页手动下载。",
@@ -778,6 +1004,8 @@ class UpdateManager:
         url = str(release.get("zip_url") or "").strip()
         if not url:
             raise UpdateError("这个版本没有可下载的更新包。", "missing_asset", 502)
+        provider = str(release.get("provider") or self._preferred_source or "gitee")
+        label = UPDATE_SOURCE_LABELS.get(provider, "更新源")
         part = dest.with_name(dest.name + ".part")
         try:
             part.unlink(missing_ok=True)
@@ -848,7 +1076,7 @@ class UpdateManager:
             self._unlink_quiet(part)
             if exc.code == 404:
                 raise UpdateError(
-                    "GitHub 上没有找到当前版本的 Windows 更新包，请打开发布页手动下载。",
+                    f"{label} 上没有找到当前版本的 Windows 更新包，请打开发布页手动下载。",
                     "asset_not_found",
                     502,
                 ) from exc
@@ -859,7 +1087,7 @@ class UpdateManager:
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             self._unlink_quiet(part)
             raise UpdateError(
-                "下载更新包失败：网络连接中断或 GitHub 无法访问。请检查网络后重试。",
+                f"下载更新包失败：网络连接中断或 {label} 无法访问。请检查网络后重试。",
                 "download_failed",
                 502,
                 str(exc)[:240],
@@ -1050,30 +1278,33 @@ class UpdateManager:
             log.debug("cannot rotate update log", exc_info=True)
 
     # ------------------------------------------------------------ HTTP helpers
-    def _get_json(self, url: str) -> object:
-        text = self._get_text(url, timeout=CHECK_TIMEOUT, accept="application/vnd.github+json")
+    def _get_json(self, url: str, *, provider: str = "github") -> object:
+        label = UPDATE_SOURCE_LABELS.get(provider, "更新源")
+        accept = "application/vnd.github+json" if provider == "github" else "application/json"
+        text = self._get_text(url, timeout=CHECK_TIMEOUT, accept=accept, provider=provider)
         try:
             return json.loads(text)
         except json.JSONDecodeError as exc:
-            raise UpdateError("GitHub 返回的版本信息不是有效 JSON。", "bad_response", 502, str(exc)[:200]) from exc
+            raise UpdateError(f"{label} 返回的版本信息不是有效 JSON。", "bad_response", 502, str(exc)[:200]) from exc
 
-    def _get_text(self, url: str, *, timeout: int, accept: str) -> str:
+    def _get_text(self, url: str, *, timeout: int, accept: str, provider: str = "github") -> str:
         if not url.lower().startswith(("https://", "http://")):
             raise UpdateError("更新地址格式不正确。", "bad_url", 502)
-        req = urllib.request.Request(
-            url,
-            headers={
-                "User-Agent": UPDATE_USER_AGENT,
-                "Accept": accept,
-                "X-GitHub-Api-Version": "2022-11-28",
-                "Cache-Control": "no-cache",
-            },
-        )
+        label = UPDATE_SOURCE_LABELS.get(provider, "更新源")
+        slug = provider if provider in UPDATE_SOURCES else "github"
+        headers = {
+            "User-Agent": UPDATE_USER_AGENT,
+            "Accept": accept,
+            "Cache-Control": "no-cache",
+        }
+        if provider == "github":
+            headers["X-GitHub-Api-Version"] = "2022-11-28"
+        req = urllib.request.Request(url, headers=headers)
         try:
             with _open_url(req, timeout=timeout) as response:
                 status = getattr(response, "status", None) or response.getcode()
                 if status and int(status) != 200:
-                    raise UpdateError(f"GitHub 返回了 HTTP {status}。", "github_http", 502)
+                    raise UpdateError(f"{label} 返回了 HTTP {status}。", f"{slug}_http", 502)
                 raw = response.read(2 * 1024 * 1024)
         except urllib.error.HTTPError as exc:
             detail = ""
@@ -1082,16 +1313,18 @@ class UpdateManager:
             except Exception:  # noqa: BLE001
                 pass
             if exc.code == 403:
-                message = "GitHub 暂时限制了访问频率（HTTP 403），请稍后重试或打开发布页手动下载。"
+                message = f"{label} 暂时限制了访问频率（HTTP 403），请稍后重试或打开发布页手动下载。"
+            elif exc.code == 429:
+                message = f"{label} 请求过于频繁（HTTP 429），请稍后重试或打开发布页手动下载。"
             elif exc.code == 404:
-                message = "GitHub 上还没有找到这个发布页信息。"
+                message = f"{label} 上还没有找到这个发布页信息。"
             else:
-                message = f"访问 GitHub 失败（HTTP {exc.code}）。"
-            raise UpdateError(message, "github_http", 502, detail) from exc
+                message = f"访问 {label} 失败（HTTP {exc.code}）。"
+            raise UpdateError(message, f"{slug}_http", 502, detail) from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise UpdateError(
-                "无法连接 GitHub，请检查网络连接或代理设置。",
-                "github_network",
+                f"无法连接 {label}，请检查网络连接或代理设置。",
+                f"{slug}_network",
                 502,
                 str(exc)[:240],
             ) from exc
