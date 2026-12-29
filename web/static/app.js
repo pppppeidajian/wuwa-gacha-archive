@@ -7,7 +7,7 @@
   const LIMITED_POOLS = [1, 2];
   const OTHER_POOLS = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
   const PAGE_META = {
-    overview: { kicker: 'DASHBOARD', title: '抽卡总览', desc: '限定卡池与其他卡池的抽数、保底进度与出金花费一目了然。' },
+    overview: { kicker: 'DASHBOARD', title: '抽卡总览', desc: '限定卡池与其他卡池的抽数、保底进度与出金花费一目了然，并显示当前官方 UP 卡池。' },
     pools: { kicker: 'POOL ANALYTICS', title: '卡池详情', desc: '按卡池查看保底、五星花费、出金分布与角色统计。' },
     records: { kicker: 'LOCAL RECORDS', title: '抽卡记录', desc: '官方逐抽记录与合并后的完整五星历史，最新记录在最前。' },
     data: { kicker: 'LOCAL ARCHIVE', title: '数据管理', desc: '备份、恢复与本地存档；所有记录只保存在这台电脑上。' }
@@ -15,6 +15,7 @@
   const UPDATE_FALLBACK_VIDEO = 'https://www.bilibili.com/video/BV1UsS8z3ELr';
   const UPDATE_SOURCE_LABELS = { gitee: 'Gitee', github: 'GitHub' };
   const UPDATE_DEFAULT_SOURCE = 'gitee';
+  const BANNER_TICK_MS = 60000;
   const UPDATE_RELEASE_URLS = {
     gitee: 'https://gitee.com/pppppeidajian/wuwa-gacha-archive/releases',
     github: 'https://github.com/pppppeidajian/wuwa-gacha-archive/releases'
@@ -96,7 +97,12 @@
     recordDebounce: null,
     modal: null,
     summaryAll: false,
-    exportingPoster: false
+    exportingPoster: false,
+    banners: null,
+    bannersFetching: false,
+    bannersLoading: true,
+    bannersRefreshing: false,
+    bannersError: null
   };
 
   // ---------------------------------------------------------------- utils
@@ -406,15 +412,15 @@
       { page: 'data', label: '数据管理', icon: 'database' }
     ];
     return '<aside class="sidebar">' +
-      '<div class="brand"><div class="brand-logo"><img src="/assets/logo.png" alt="秧秧"></div><div class="brand-text"><h1 class="brand-title">鸣潮抽卡记录器</h1><div class="brand-sub">WUTHERING WAVES · ARCHIVE</div></div></div>' +
+      '<div class="brand"><div class="brand-logo"><img src="/assets/logo_256.png" alt="秧秧"></div><div class="brand-text"><h1 class="brand-title">鸣潮抽卡记录器</h1><div class="brand-sub">WUTHERING WAVES · ARCHIVE</div></div></div>' +
       '<div class="nav-label">Local Archive</div>' +
       '<nav class="nav" aria-label="主导航">' +
       nav.map(n => '<button class="nav-item' + (S.page === n.page ? ' active' : '') + '" data-action="nav" data-page="' + n.page + '">' + icon(n.icon) + '<span>' + n.label + '</span>' + (n.badge ? '<span class="nav-count">' + esc(n.badge) + '</span>' : '') + '</button>').join('') +
       '</nav>' +
       '<div class="sidebar-foot">' +
       '<div class="local-card"><div class="local-line">' + icon('shield') + '本地存档已开启</div><div class="local-desc">记录保存在程序目录的 <code>data</code> 文件夹。移动整个文件夹，就能带走全部存档。</div></div>' +
-      '<button class="sidebar-update" data-action="check-update" title="仅在点击时访问 Gitee / GitHub 发布页，不会在后台自动检查">' + icon('refresh') + '<span>检查更新</span><span class="ver">v' + esc(d.version || '1.0.0') + '</span></button>' +
-      '<div class="sidebar-meta"><span>非官方工具 · 本地运行</span><span>手动更新</span></div>' +
+      '<button class="sidebar-update" data-action="check-update" title="每 3 天首次启动自动检查；也可点击手动检查 Gitee / GitHub">' + icon('refresh') + '<span>检查更新</span><span class="ver">v' + esc(d.version || '1.0.0') + '</span></button>' +
+      '<div class="sidebar-meta"><span>非官方工具 · 本地运行</span><span>自动检查 · 3天</span></div>' +
       '</div>' +
       '</aside>';
   }
@@ -443,7 +449,7 @@
 
   // ================================================================ overview
   function renderOverview() {
-    if (!hasAnyData()) return renderEmptyHero();
+    if (!hasAnyData()) return renderBannerSection() + renderEmptyHero();
     const d = S.data;
     const o = d.overall;
     const p1 = poolOf(1);
@@ -474,7 +480,189 @@
         ? '<div class="other-grid">' + activeOther.map(otherPoolCard).join('') + '</div>'
         : '<div class="other-empty"><span class="glyph-circle">' + icon('archive') + '</span><div><strong>暂无其他卡池记录</strong>常驻、新手、新旅、联动、忆旅等卡池出现记录后，会分别显示在这里，不会与限定卡池混在一起。</div></div>') +
       '</section>';
-    return fullNote + kpis + limited + renderLuckSection() + other;
+    return renderBannerSection() + fullNote + kpis + limited + renderLuckSection() + other;
+  }
+
+  // =============================================================== current banners
+  function bannerRemaining(endTs) {
+    const seconds = Number(endTs) - Date.now() / 1000;
+    if (!Number.isFinite(seconds) || seconds <= 0) return { text: '已结束', cls: 'is-ended' };
+    if (seconds >= 86400) {
+      return { text: '还剩 ' + Math.ceil(seconds / 86400) + ' 天', cls: seconds < 2 * 86400 ? 'is-soon' : '' };
+    }
+    if (seconds >= 3600) {
+      return { text: '还剩 ' + Math.ceil(seconds / 3600) + ' 小时', cls: 'is-soon' };
+    }
+    if (seconds >= 60) return { text: '还剩 ' + Math.ceil(seconds / 60) + ' 分钟', cls: 'is-soon' };
+    return { text: '即将结束', cls: 'is-soon' };
+  }
+
+  function groupCurrentBanners(banners) {
+    const groups = new Map();
+    for (const banner of banners || []) {
+      const endTs = Number(banner.ends_ts) || 0;
+      const key = String(banner.kind_label || '唤取') + '|' + endTs;
+      if (!groups.has(key)) {
+        groups.set(key, {
+          kind: banner.kind || 'other',
+          kind_label: banner.kind_label || '唤取',
+          ends_ts: endTs,
+          ends_text: banner.ends_text || '',
+          items: []
+        });
+      }
+      groups.get(key).items.push(banner);
+    }
+    const labelOrder = { '角色活动唤取': 0, '武器活动唤取': 1, '角色联动唤取': 2, '武器联动唤取': 3 };
+    return Array.from(groups.values()).sort((a, b) => {
+      const ao = labelOrder[a.kind_label] == null ? 9 : labelOrder[a.kind_label];
+      const bo = labelOrder[b.kind_label] == null ? 9 : labelOrder[b.kind_label];
+      return ao - bo || a.ends_ts - b.ends_ts || String(a.kind_label).localeCompare(String(b.kind_label), 'zh-CN');
+    }).map(group => {
+      group.items.sort((a, b) => (Number(a.id) || 0) - (Number(b.id) || 0));
+      return group;
+    });
+  }
+
+  function bannerUpChip(item) {
+    const isWeapon = item.up_type === '武器';
+    const visual = { name: item.up_name, quality: 5, resource_type: isWeapon ? '武器' : '角色' };
+    const title = 'UP：' + item.up_name + (item.banner_name ? ' · 卡池：' + item.banner_name : '');
+    return '<span class="banner-up" title="' + esc(title) + '">' + avatarHtml(visual, { size: 'avatar-sm' }) +
+      '<span class="banner-up-name">' + esc(item.up_name || '未知') + '</span></span>';
+  }
+
+  function renderBannerGroups(groups) {
+    return '<div class="banner-groups">' + groups.map(group => {
+      const first = group.items[0] || {};
+      const remaining = bannerRemaining(group.ends_ts);
+      const collab = String(group.kind).indexOf('collab') === 0 || String(group.kind_label).indexOf('联动') >= 0;
+      const weapon = first.up_type === '武器' || String(group.kind).indexOf('weapon') >= 0;
+      const iconName = weapon ? 'sword' : 'users';
+      const count = group.items.length;
+      return '<article class="banner-group' + (collab ? ' is-collab' : '') + '">' +
+        '<div class="banner-group-head"><div class="banner-group-title"><span class="banner-kind-icon">' + icon(iconName) + '</span><span>' + esc(group.kind_label) + '</span></div>' +
+        '<span class="banner-left ' + remaining.cls + '" data-banner-end="' + esc(group.ends_ts) + '">' + esc(remaining.text) + '</span></div>' +
+        '<div class="banner-ups">' + group.items.map(bannerUpChip).join('') + '</div>' +
+        '<div class="banner-group-foot"><span>' + esc(group.ends_text || '') + ' 结束</span><span>' + fmtInt(count) + ' 个卡池</span></div>' +
+        '</article>';
+    }).join('') + '</div>';
+  }
+
+  function renderBannerSection() {
+    const loaded = S.banners;
+    const busy = S.bannersFetching || S.bannersRefreshing;
+    const showLoading = (S.bannersLoading && !loaded) || (busy && !loaded);
+    const groups = loaded && Array.isArray(loaded.banners) ? groupCurrentBanners(loaded.banners) : [];
+    const warning = S.bannersError ? String(S.bannersError.message || '暂时无法读取官方卡池') : (loaded && loaded.warning ? String(loaded.warning) : '');
+    const stale = Boolean(loaded && loaded.stale);
+    const sourceLabel = (loaded && loaded.source && loaded.source.label) || '鸣潮官方游戏内公告（国服）';
+    const updatedText = loaded && loaded.fetched_at ? '获取于 ' + fmtLocalIso(loaded.fetched_at) : '';
+    const refreshLabel = S.bannersFetching ? (loaded ? '刷新中…' : '读取中…') : '刷新';
+    const refreshDisabled = busy ? ' disabled' : '';
+    const head = '<div class="section-head banner-head">' +
+      '<div class="section-title"><span class="mark"></span><h2>当前 UP 卡池</h2><span class="en">Current Convenes</span></div>' +
+      '<div class="banner-tools">' +
+      (updatedText ? '<span class="banner-updated" title="' + esc(sourceLabel) + '">' + esc(updatedText) + '</span>' : '') +
+      '<button type="button" class="btn btn-sm banner-refresh" data-action="refresh-banners" title="立即读取鸣潮官方游戏内公告"' + refreshDisabled + '>' +
+      (busy ? '<span class="spinner sm"></span>' : icon('refresh')) + '<span>' + esc(refreshLabel) + '</span></button>' +
+      '</div></div>';
+    const desc = '<p class="section-desc banner-desc">数据来自鸣潮官方游戏内公告（国服），含角色 / 武器活动唤取与联动返场；结束时间按服务器时间（UTC+8）。</p>';
+    let body = '';
+    if (showLoading) {
+      body = '<div class="banner-placeholder banner-loading"><span class="spinner"></span><strong>正在读取官方卡池公告</strong><span>当前 UP 角色、武器与联动返场会显示在这里。</span></div>';
+    } else if (!loaded) {
+      body = '<div class="banner-placeholder banner-error">' + icon('alert') + '<div><strong>暂时无法读取当前卡池</strong><span>' + esc(warning || '请检查网络后重试。') + '</span></div><button class="btn btn-sm" data-action="refresh-banners">重试</button></div>';
+    } else if (groups.length) {
+      body = (warning || stale ? '<div class="banner-warning">' + icon('info') + '<span>' + esc(warning || '官方公告暂时不可用，正在显示上次缓存。') + '</span></div>' : '') + renderBannerGroups(groups);
+    } else {
+      body = (warning || stale ? '<div class="banner-warning">' + icon('info') + '<span>' + esc(warning || '官方公告暂时不可用，正在显示上次缓存。') + '</span></div>' : '') +
+        '<div class="banner-placeholder"><span class="glyph-circle">' + icon('ticket') + '</span><div><strong>当前没有可显示的限时 UP 卡池</strong><span>官方公告可能尚未更新，可稍后点击「刷新」。</span></div></div>';
+    }
+    return '<section class="section banner-section" id="banner-section" aria-label="当前 UP 卡池">' + head + desc + body + '</section>';
+  }
+
+  function updateBannerSectionDom() {
+    if (S.page !== 'overview') return;
+    const el = document.getElementById('banner-section');
+    if (!el) return;
+    el.outerHTML = renderBannerSection();
+  }
+
+  function updateBannerCountdownLabels() {
+    const nodes = document.querySelectorAll('[data-banner-end]');
+    for (const node of nodes) {
+      const endTs = Number(node.getAttribute('data-banner-end')) || 0;
+      const remaining = bannerRemaining(endTs);
+      if (node.textContent !== remaining.text) node.textContent = remaining.text;
+      node.classList.remove('is-soon', 'is-ended');
+      if (remaining.cls) node.classList.add(remaining.cls);
+    }
+  }
+
+  let bannerTicker = null;
+  let bannerExpiryTriggeredKey = '';
+
+  function syncBannerTicker() {
+    const list = S.banners && Array.isArray(S.banners.banners) ? S.banners.banners : [];
+    if (bannerTicker !== null) {
+      window.clearInterval(bannerTicker);
+      bannerTicker = null;
+    }
+    if (!list.length) {
+      bannerExpiryTriggeredKey = '';
+      return;
+    }
+    bannerTicker = window.setInterval(tickBannerTimer, BANNER_TICK_MS);
+  }
+
+  function tickBannerTimer() {
+    updateBannerCountdownLabels();
+    const list = S.banners && Array.isArray(S.banners.banners) ? S.banners.banners : [];
+    if (!list.length) return;
+    const now = Date.now() / 1000;
+    const expired = list.filter(item => Number(item.ends_ts) <= now);
+    if (!expired.length) return;
+    const key = expired.map(item => String(item.id)).sort().join(',');
+    if (bannerExpiryTriggeredKey === key || S.bannersFetching) return;
+    bannerExpiryTriggeredKey = key;
+    loadBanners(true, { silent: true });
+  }
+
+  async function loadBanners(force, options) {
+    options = options || {};
+    if (S.bannersFetching) return;
+    S.bannersFetching = true;
+    S.bannersError = null;
+    const hasData = Boolean(S.banners);
+    if (force) {
+      if (hasData) S.bannersRefreshing = true;
+      else S.bannersLoading = true;
+    } else if (!hasData) {
+      S.bannersLoading = true;
+    }
+    updateBannerSectionDom();
+    try {
+      const resp = await api('/api/banners' + (force ? '?refresh=1' : ''));
+      S.banners = resp;
+      S.bannersError = null;
+      if (Array.isArray(resp.banners)) {
+        S.banners.banners = resp.banners;
+      }
+      if (force && resp.warning && !options.silent) {
+        showToast('官方公告刷新失败，正在显示上次缓存', 'info');
+      }
+      bannerExpiryTriggeredKey = '';
+    } catch (err) {
+      S.bannersError = { message: err.message || '读取官方卡池失败', code: err.code || 'banner_failed' };
+      if (force && !options.silent) showToast(err.message || '当前卡池刷新失败', 'error');
+    } finally {
+      S.bannersFetching = false;
+      S.bannersLoading = false;
+      S.bannersRefreshing = false;
+      updateBannerSectionDom();
+      syncBannerTicker();
+    }
   }
 
   function luckItemCard(item, kind, itemKind) {
@@ -592,7 +780,7 @@
       '<div class="empty-actions"><button class="btn btn-primary btn-lg" data-action="open-import">' + icon('upload') + '导入抽卡记录</button><button class="btn btn-lg" data-action="nav" data-page="data">' + icon('database') + '查看数据说明</button></div>' +
       '</div>' +
       '<div class="empty-visual"><div class="empty-portrait">' +
-      '<img src="/assets/logo.png" alt="秧秧 · 看板娘">' +
+      '<img src="/assets/logo_256.png" alt="秧秧 · 看板娘">' +
       '<span class="portrait-tag tag-a">' + icon('shield') + ' 仅保存在本机</span>' +
       '<span class="portrait-tag tag-b">' + icon('layers') + ' 13 个卡池</span>' +
       '<span class="portrait-tag tag-c">' + icon('percent') + ' 50/50 歪率</span>' +
@@ -1258,9 +1446,9 @@
     const giteeReleasePage = releasePages.gitee || UPDATE_RELEASE_URLS.gitee;
     const githubReleasePage = releasePages.github || UPDATE_RELEASE_URLS.github;
     const updateCard = '<div class="data-card update-card">' +
-      '<div class="data-card-head"><span class="data-icon teal">' + icon('refresh') + '</span><div><h3 class="data-card-title">版本与更新</h3><p class="data-card-sub">只在你点击「检查更新」时访问 Gitee / GitHub 发布页</p></div></div>' +
-      '<div class="update-current-row"><div><span>当前版本</span><strong>v' + esc(d.version || '1.0.0') + '</strong></div><span class="pill">手动检查</span></div>' +
-      '<p class="update-policy">不会在后台自动检查更新。发现新版本后，默认优先从 Gitee（码云）下载，也可以在更新弹窗中手动切换到 GitHub；更新包会校验 SHA-256，确认无误后再由本机安装脚本替换程序文件；<code>data</code> 文件夹中的抽卡记录、备份与日志会保留。</p>' +
+      '<div class="data-card-head"><span class="data-icon teal">' + icon('refresh') + '</span><div><h3 class="data-card-title">版本与更新</h3><p class="data-card-sub">每 3 天首次启动自动检查 · 也支持手动检查 Gitee / GitHub</p></div></div>' +
+      '<div class="update-current-row"><div><span>当前版本</span><strong>v' + esc(d.version || '1.0.0') + '</strong></div><span class="pill">自动检查</span></div>' +
+      '<p class="update-policy">距最近一次成功检查满 3 天后，首次启动会自动检查一次；手动检查成功也会重新计时。发现新版本后默认优先从 Gitee（码云）下载，也可以在更新弹窗中手动切换到 GitHub；更新包会校验 SHA-256，确认无误后再由本机安装脚本替换程序文件；<code>data</code> 文件夹中的抽卡记录、备份与日志会保留。</p>' +
       '<div class="data-actions">' +
       '<button class="btn btn-sm btn-primary" data-action="check-update">' + icon('refresh') + '检查更新</button>' +
       '<a class="btn btn-sm" href="' + esc(giteeReleasePage) + '" target="_blank" rel="noopener noreferrer">' + icon('external') + 'Gitee 发布页</a>' +
@@ -1285,7 +1473,7 @@
       '<li><span class="def-dot">9</span><div><b>导出长图：</b>顶部「导出长图」会先打开系统「另存为」窗口，默认位置为桌面，默认文件名为 <code>抽卡统计_日期.png</code>（例如 抽卡统计_2026-12-22.png），可以自行选择其他文件夹。保存成功后弹窗会直接显示长图预览，并可点击「查看长图」放大查看，不依赖系统的图片关联程序。若浏览器无法打开另存为窗口，或写入所选位置失败，会自动改由本地程序保存到桌面；桌面也不可写时改存到程序目录的 <code>data/exports</code>。长图不包含三星、四星的逐条记录。</div></li>' +
       '<li class="warn"><span class="def-dot">!</span><div><b>官方接口一般只保留最近约 180 天的记录。</b>建议定期导入归档；旧记录会一直留在本地，新导入只补充新增部分，不会删除或覆盖旧记录。</div></li>' +
       '</ol>' +
-      '<div class="privacy-card">' + icon('shield') + '<div><strong>数据只在本机</strong><p>导入抽卡链接或云鸣潮 JSON 时，程序只把其中的必要参数发送给库洛官方的抽卡记录接口来读取数据，不经过任何第三方服务器。云鸣潮凭证只含 playerId / recordId，程序会自动补全国服接口所需的固定卡池与区服参数。角色头像、武器图标与全部抽卡记录都保存在这个文件夹里，断网也能查看。</p></div></div>' +
+      '<div class="privacy-card">' + icon('shield') + '<div><strong>数据只在本机</strong><p>导入抽卡链接或云鸣潮 JSON 时，程序只把其中的必要参数发送给库洛官方的抽卡记录接口来读取数据，不经过任何第三方服务器。云鸣潮凭证只含 playerId / recordId，程序会自动补全国服接口所需的固定卡池与区服参数。当前 UP 卡池读取鸣潮官方游戏内公告的公开内容，只保存在本机的 <code>data/banner_cache.json</code>；不会上传本地抽卡记录。角色头像、武器图标与全部抽卡记录都保存在这个文件夹里，断网也能查看（卡池卡片会显示上次缓存）。</p></div></div>' +
       '</div>';
     const right = updateCard + accountsCard + defsCard;
     return '<div class="data-grid"><div>' + left + '</div><div>' + right + '</div></div>';
@@ -1380,7 +1568,7 @@
         : '支持旧版 Q群面板与新版鸣潮工坊「抽卡总结」长截图；特征码决定写入账号，本地没有该特征码时可新建账号，每个卡池页签需分别截图。当前垫抽为 0 时没有“已垫 N 抽”行也可以识别。')
       : '支持官方抽卡链接与云鸣潮复制的 JSON 凭证。读取全部卡池并增量保存到本地，不经过第三方。';
     return '<div class="modal-head">' +
-      '<div class="modal-logo"><img src="/assets/logo.png" alt="秧秧"></div>' +
+      '<div class="modal-logo"><img src="/assets/logo_256.png" alt="秧秧"></div>' +
       '<div class="modal-head-text"><h2>导入抽卡记录</h2><p>' + subtitle + '</p></div>' +
       (closable ? '<button class="modal-close" data-action="close-modal" aria-label="关闭">' + icon('x') + '</button>' : '') +
       '</div>' +
@@ -1705,14 +1893,14 @@
         })
       : result;
     const core = renderResultCore(coreResult, { title, subtitle, meta, poolsHtml, warnings: modal.warnings || [], total, totalLabel: isBackup ? '合并后总记录' : '当前总记录' });
-    return '<div class="modal-head"><div class="modal-logo"><img src="/assets/logo.png" alt="秧秧"></div><div class="modal-head-text"><h2>' + (isBackup ? '导入本地存档' : esc(title)) + '</h2><p>' + (isBackup ? '增量合并 · 重复记录自动跳过 · 旧记录保持不变' : '官方抽卡链接导入') + '</p></div><button class="modal-close" data-action="close-modal" aria-label="关闭">' + icon('x') + '</button></div>' +
+    return '<div class="modal-head"><div class="modal-logo"><img src="/assets/logo_256.png" alt="秧秧"></div><div class="modal-head-text"><h2>' + (isBackup ? '导入本地存档' : esc(title)) + '</h2><p>' + (isBackup ? '增量合并 · 重复记录自动跳过 · 旧记录保持不变' : '官方抽卡链接导入') + '</p></div><button class="modal-close" data-action="close-modal" aria-label="关闭">' + icon('x') + '</button></div>' +
       '<div class="modal-body">' + core + '<div class="result-actions"><button class="btn btn-primary" data-action="close-modal">完成</button></div></div>';
   }
 
   function renderPosterModal(modal) {
     if (modal.error) {
       const message = modal.error.message || '保存长图失败';
-      return '<div class="modal-head"><div class="modal-logo"><img src="/assets/logo.png" alt="秧秧"></div><div class="modal-head-text"><h2>导出长图失败</h2><p>PNG 长图没有保存成功，请查看下方提示。</p></div><button class="modal-close" data-action="close-modal" aria-label="关闭">' + icon('x') + '</button></div>' +
+      return '<div class="modal-head"><div class="modal-logo"><img src="/assets/logo_256.png" alt="秧秧"></div><div class="modal-head-text"><h2>导出长图失败</h2><p>PNG 长图没有保存成功，请查看下方提示。</p></div><button class="modal-close" data-action="close-modal" aria-label="关闭">' + icon('x') + '</button></div>' +
         '<div class="modal-body">' +
         '<div class="alert alert-error">' + icon('alert') + '<div><strong>' + esc(message) + '</strong>' + (modal.error.detail ? '<div class="alert-detail">' + esc(modal.error.detail) + '</div>' : '') + '<div class="alert-detail">请检查磁盘空间、Windows「受控文件夹访问」、杀毒软件或保存位置的写入权限，也可以重新导出并选择其他位置。</div></div></div>' +
         '<div class="result-actions"><button class="btn" data-action="close-modal">关闭</button><button class="btn btn-primary" data-action="export-poster">' + icon('refresh') + '重新导出</button></div>' +
@@ -1738,7 +1926,7 @@
     const viewButton = modal.previewUrl
       ? '<button class="btn btn-primary" data-action="open-poster-preview">' + icon('image') + '查看长图</button>'
       : '';
-    return '<div class="modal-head"><div class="modal-logo"><img src="/assets/logo.png" alt="秧秧"></div><div class="modal-head-text"><h2>长图已保存</h2><p>' + (viaPicker ? 'PNG 长图已保存到你在保存窗口中选择的位置。' : 'PNG 长图已保存到本机。') + '</p></div><button class="modal-close" data-action="close-modal" aria-label="关闭">' + icon('x') + '</button></div>' +
+    return '<div class="modal-head"><div class="modal-logo"><img src="/assets/logo_256.png" alt="秧秧"></div><div class="modal-head-text"><h2>长图已保存</h2><p>' + (viaPicker ? 'PNG 长图已保存到你在保存窗口中选择的位置。' : 'PNG 长图已保存到本机。') + '</p></div><button class="modal-close" data-action="close-modal" aria-label="关闭">' + icon('x') + '</button></div>' +
       '<div class="modal-body">' +
       '<div class="result-hero"><span class="result-icon gold">' + icon('check') + '</span><div><h3>PNG 长图已保存</h3><p>' + esc(modal.fileName || '') + sizeText + '</p></div></div>' +
       fallbackNotice +
@@ -1752,7 +1940,7 @@
   function renderWipeModal(modal) {
     const uid = modal.uid;
     const canConfirm = modal.input && modal.input.trim() === uid && !modal.busy;
-    return '<div class="modal-head"><div class="modal-logo"><img src="/assets/logo.png" alt="秧秧"></div><div class="modal-head-text"><h2>清空账号本地记录</h2><p>此操作只会删除本机存档，不会影响游戏内数据。</p></div><button class="modal-close" data-action="close-modal" aria-label="关闭">' + icon('x') + '</button></div>' +
+    return '<div class="modal-head"><div class="modal-logo"><img src="/assets/logo_256.png" alt="秧秧"></div><div class="modal-head-text"><h2>清空账号本地记录</h2><p>此操作只会删除本机存档，不会影响游戏内数据。</p></div><button class="modal-close" data-action="close-modal" aria-label="关闭">' + icon('x') + '</button></div>' +
       '<div class="modal-body wipe-body">' +
       (modal.error ? '<div class="alert alert-error" style="margin-bottom:12px">' + icon('alert') + '<div>' + esc(modal.error) + '</div></div>' : '') +
       '<p>即将清空 <b>UID ' + esc(uid) + '</b> 的全部本地抽卡记录、导入历史与账号信息。清空前会自动在 <code>data/backups</code> 生成一份备份，但页面上的统计会被清空。</p>' +
@@ -1910,15 +2098,16 @@
     const fallbackNotice = '<div class="update-fallback">' + icon('info') + '<div><strong>Gitee / GitHub 无法下载？</strong><span>可以在 B 站视频简介中获取本软件新版本的蓝奏云下载链接。</span></div>' +
       '<a class="btn btn-sm" href="' + esc(fallbackVideo) + '" target="_blank" rel="noopener noreferrer">' + icon('playCircle') + 'B站视频（蓝奏云下载）</a></div>';
     const closeButton = busy ? '' : '<button class="modal-close" data-action="close-modal" aria-label="关闭">' + icon('x') + '</button>';
-    const head = '<div class="modal-head"><div class="modal-logo"><img src="/assets/logo.png" alt="秧秧"></div><div class="modal-head-text"><h2>检查更新</h2><p>只在点击「检查更新」时访问 Gitee / GitHub 发布页，不会在后台自动检查。</p></div>' + closeButton + '</div>';
+    const autoBadge = modal.auto ? '<span class="update-auto-badge">' + icon('sparkles') + '自动检查</span>' : '';
+    const head = '<div class="modal-head"><div class="modal-logo"><img src="/assets/logo_256.png" alt="秧秧"></div><div class="modal-head-text"><h2>检查更新' + autoBadge + '</h2><p>每 3 天首次启动自动检查；也可随时手动检查 Gitee / GitHub。</p></div>' + closeButton + '</div>';
     const releaseLink = '<a class="btn" href="' + esc(releasePage) + '" target="_blank" rel="noopener noreferrer">' + icon('external') + '打开发布页</a>';
     let body = '';
 
     if (phase === 'checking') {
-      body = '<div class="import-loading"><span class="spinner"></span><strong>正在检查 ' + esc(preferredLabel) + ' 发布页</strong><span>正在读取最新稳定版本、更新说明与 Windows 更新包信息…<br>' + (preferredSource === 'gitee' ? '默认优先使用 Gitee；如果 Gitee 暂时无法访问，会自动尝试 GitHub。' : '你已手动选择 GitHub；如果 GitHub 暂时无法访问，会自动尝试 Gitee。') + '程序不会在后台自动检查。</span></div>';
+      body = '<div class="import-loading"><span class="spinner"></span><strong>正在检查 ' + esc(preferredLabel) + ' 发布页</strong><span>正在读取最新稳定版本、更新说明与 Windows 更新包信息…<br>' + (preferredSource === 'gitee' ? '默认优先使用 Gitee；如果 Gitee 暂时无法访问，会自动尝试 GitHub。' : '你已手动选择 GitHub；如果 GitHub 暂时无法访问，会自动尝试 Gitee。') + '程序每 3 天首次启动会自动检查一次，手动检查成功也会重新计时。</span></div>';
     } else if (phase === 'latest') {
       body = '<div class="result-hero"><span class="result-icon">' + icon('check') + '</span><div><h3>当前已是最新版本</h3><p>当前版本 v' + esc(currentVersion) + ' · 最新版本 v' + esc(latestVersion) + '</p></div></div>' +
-        '<div class="alert alert-info">' + icon('info') + '<div><strong>这是手动检查的结果。</strong>程序启动和运行期间不会自动请求 Gitee / GitHub；下次需要更新时，再点击一次「检查更新」即可。</div></div>' +
+        '<div class="alert alert-info">' + icon('info') + '<div><strong>检查完成。</strong>程序会在距上次成功检查满 3 天后的首次启动时自动检查；手动检查成功也会刷新计时。</div></div>' +
         '<div class="result-actions"><button class="btn" data-action="update-retry-check">' + icon('refresh') + '重新检查</button>' + releaseLink + '<button class="btn btn-primary" data-action="close-modal">关闭</button></div>';
     } else if (phase === 'available') {
       const canInstall = Boolean(info.install_supported && release.downloadable);
@@ -1961,9 +2150,9 @@
       else if (canRetryDownload) buttons += '<button class="btn btn-primary" data-action="update-download">' + icon('refresh') + '重试下载</button>';
       body = '<div class="alert alert-error">' + icon('alert') + '<div><strong>' + esc(err.message || '检查更新失败') + '</strong>' +
         (err.detail ? '<div class="alert-detail">' + esc(err.detail) + '</div>' : '') +
-        '<div class="alert-detail">也可以切换更新来源后重试，或点击「打开发布页」手动下载；B 站视频简介中也提供蓝奏云下载链接。手动更新时请保留 data 文件夹。</div></div></div>' +
+        '<div class="alert-detail">也可以切换更新来源后重试，或点击「打开发布页」手动下载；B 站视频简介中也提供蓝奏云下载链接。更新时请保留 data 文件夹。</div></div></div>' +
         fallbackNotice +
-        '<p class="update-install-hint">' + icon('info') + '<span>本程序不会在后台自动检查更新；网络恢复后手动重新检查即可。</span></p>' +
+        '<p class="update-install-hint">' + icon('info') + '<span>自动检查失败不会推进三天计时；网络恢复后可在下次启动再试，也可以现在手动重新检查。</span></p>' +
         '<div class="result-actions">' + buttons + '</div>';
     }
 
@@ -3088,14 +3277,95 @@
     }
   }
 
-  // ---------------------------------------------------------------- manual update
+  // ---------------------------------------------------------------- update check / modal
   let updatePollTimer = null;
+  let updateCheckRetryTimer = null;
+  let autoUpdatePollTimer = null;
+  let autoUpdateAttempts = 0;
+  let autoUpdatePendingInfo = null;
 
   function stopUpdatePolling() {
     if (updatePollTimer !== null) {
       window.clearTimeout(updatePollTimer);
       updatePollTimer = null;
     }
+    if (updateCheckRetryTimer !== null) {
+      window.clearTimeout(updateCheckRetryTimer);
+      updateCheckRetryTimer = null;
+    }
+  }
+
+  function stopAutoUpdatePolling() {
+    if (autoUpdatePollTimer !== null) {
+      window.clearTimeout(autoUpdatePollTimer);
+      autoUpdatePollTimer = null;
+    }
+  }
+
+  function scheduleAutoUpdatePoll(delay) {
+    stopAutoUpdatePolling();
+    autoUpdatePollTimer = window.setTimeout(pollAutoUpdateStatus, delay == null ? 650 : delay);
+  }
+
+  function clearAutoUpdatePending() {
+    stopAutoUpdatePolling();
+    autoUpdatePendingInfo = null;
+  }
+
+  function handleAutoUpdateStatus(auto) {
+    auto = auto || {};
+    if (auto.pending_notice && auto.check) {
+      autoUpdatePendingInfo = auto.check;
+      stopAutoUpdatePolling();
+      maybeShowAutoUpdatePrompt();
+      return;
+    }
+    if (auto.in_progress) {
+      autoUpdateAttempts += 1;
+      if (autoUpdateAttempts <= 100) {
+        scheduleAutoUpdatePoll(700);
+        return;
+      }
+    }
+    stopAutoUpdatePolling();
+  }
+
+  async function pollAutoUpdateStatus() {
+    autoUpdatePollTimer = null;
+    try {
+      const resp = await api('/api/update/auto/status');
+      handleAutoUpdateStatus(resp.auto || {});
+    } catch (err) {
+      autoUpdatePollTimer = null;
+    }
+  }
+
+  async function startAutoUpdateCheck() {
+    stopAutoUpdatePolling();
+    autoUpdateAttempts = 0;
+    try {
+      const resp = await api('/api/update/auto/start', { method: 'POST', body: JSON.stringify({}) });
+      handleAutoUpdateStatus(resp.auto || {});
+    } catch (err) {
+      // 自动检查失败不能影响正常使用；下次启动会按三天计时继续判断。
+    }
+  }
+
+  async function acknowledgeAutoUpdateNotice() {
+    try {
+      await api('/api/update/auto/ack', { method: 'POST', body: JSON.stringify({}) });
+    } catch (err) {
+      // 确认失败时下次启动会再次检查。
+    }
+  }
+
+  function maybeShowAutoUpdatePrompt() {
+    if (!autoUpdatePendingInfo) return;
+    if (S.modal) return;
+    const info = autoUpdatePendingInfo;
+    autoUpdatePendingInfo = null;
+    openUpdateModalFromInfo(info, true);
+    acknowledgeAutoUpdateNotice();
   }
 
   function openUpdateModal() {
@@ -3105,9 +3375,11 @@
       type: 'update',
       phase: 'checking',
       busy: true,
+      auto: false,
       preferredSource: updateSourceFromState(),
       sourceUsed: null,
       sourceFallback: false,
+      checkRetryCount: 0,
       info: null,
       release: null,
       progress: null,
@@ -3118,6 +3390,49 @@
     // runUpdateCheck 会立刻渲染“正在检查”状态；不要先渲染一次再被覆盖，
     // 否则刚打开的弹窗入口动画会闪一下就被替换。
     runUpdateCheck();
+  }
+
+  function applyUpdateCheckInfo(info) {
+    if (!S.modal || S.modal.type !== 'update') return;
+    info = info || {};
+    S.modal.info = info;
+    S.modal.release = info.release || null;
+    S.modal.preferredSource = info.source_preference || S.modal.preferredSource || updateSourceFromState();
+    S.modal.sourceUsed = info.source_used || (info.release && info.release.provider) || null;
+    S.modal.sourceFallback = Boolean(info.source_fallback);
+    S.modal.busy = false;
+    S.modal.phase = info.has_update ? 'available' : 'latest';
+    S.modal.checkRetryCount = 0;
+    if (S.data && S.data.update) {
+      S.data.update.source_preference = S.modal.preferredSource;
+      if (info.release_pages) S.data.update.release_pages = info.release_pages;
+      if (info.sources) S.data.update.sources = info.sources;
+      if (info.releases_url) S.data.update.release_page = info.releases_url;
+    }
+  }
+
+  function openUpdateModalFromInfo(info, isAuto) {
+    if (!info || !info.has_update) return;
+    stopUpdatePolling();
+    closePosterLightbox();
+    S.modal = {
+      type: 'update',
+      phase: 'available',
+      busy: false,
+      auto: Boolean(isAuto),
+      preferredSource: info.source_preference || updateSourceFromState(),
+      sourceUsed: info.source_used || (info.release && info.release.provider) || null,
+      sourceFallback: Boolean(info.source_fallback),
+      checkRetryCount: 0,
+      info: info,
+      release: info.release || null,
+      progress: null,
+      updateState: null,
+      error: null,
+      errorKind: null
+    };
+    applyUpdateCheckInfo(info);
+    renderModal();
   }
 
   async function runUpdateCheck() {
@@ -3140,22 +3455,25 @@
       const resp = await api('/api/update/check', { method: 'POST', body: JSON.stringify({ source: preferredSource }) });
       if (!S.modal || S.modal.type !== 'update') return;
       const info = resp.update || {};
-      S.modal.info = info;
-      S.modal.release = info.release || null;
-      S.modal.preferredSource = info.source_preference || preferredSource;
-      S.modal.sourceUsed = info.source_used || (info.release && info.release.provider) || null;
-      S.modal.sourceFallback = Boolean(info.source_fallback);
-      S.modal.busy = false;
-      S.modal.phase = info.has_update ? 'available' : 'latest';
-      if (S.data && S.data.update) {
-        S.data.update.source_preference = S.modal.preferredSource;
-        if (info.release_pages) S.data.update.release_pages = info.release_pages;
-        if (info.sources) S.data.update.sources = info.sources;
-        if (info.releases_url) S.data.update.release_page = info.releases_url;
-      }
+      applyUpdateCheckInfo(info);
+      // 手动检查已经得到结果，后端会同时推进自动检查计时；停止后台轮询避免重复弹窗。
+      clearAutoUpdatePending();
       renderModal();
     } catch (err) {
       if (!S.modal || S.modal.type !== 'update') return;
+      if (err.code === 'busy') {
+        const retries = Number(S.modal.checkRetryCount || 0) + 1;
+        S.modal.checkRetryCount = retries;
+        if (retries <= 80) {
+          // 启动自动检查正在使用同一个更新状态机，等它结束后再重试手动检查。
+          if (updateCheckRetryTimer !== null) window.clearTimeout(updateCheckRetryTimer);
+          updateCheckRetryTimer = window.setTimeout(() => {
+            updateCheckRetryTimer = null;
+            if (S.modal && S.modal.type === 'update') runUpdateCheck();
+          }, 750);
+          return;
+        }
+      }
       S.modal.phase = 'error';
       S.modal.busy = false;
       S.modal.errorKind = 'check';
@@ -3173,6 +3491,7 @@
     if (source !== 'gitee' && source !== 'github') return;
     if ((S.modal.preferredSource || updateSourceFromState()) === source) return;
     S.modal.preferredSource = source;
+    S.modal.checkRetryCount = 0;
     if (S.data && S.data.update) S.data.update.source_preference = source;
     runUpdateCheck();
   }
@@ -3369,6 +3688,8 @@
     S.modal = null;
     renderModal();
     if (previewUrl) window.setTimeout(() => URL.revokeObjectURL(previewUrl), 1000);
+    // 如果启动自动检查发现更新时恰好在看其他弹窗，等弹窗关闭后再提示。
+    window.setTimeout(maybeShowAutoUpdatePrompt, 0);
   }
 
   async function handleImportSubmit(event) {
@@ -3857,7 +4178,7 @@
     } catch (err) { /* 服务可能已停止 */ }
     S.modal = null;
     renderModal();
-    document.getElementById('app').innerHTML = '<div class="splash"><div class="splash-logo"><img src="/assets/logo.png" alt="秧秧"></div><div class="splash-title">鸣潮抽卡记录器已退出</div><div class="splash-sub">本地服务已停止，现在可以关闭这个页面。</div></div>';
+    document.getElementById('app').innerHTML = '<div class="splash"><div class="splash-logo"><img src="/assets/logo_256.png" alt="秧秧"></div><div class="splash-title">鸣潮抽卡记录器已退出</div><div class="splash-sub">本地服务已停止，现在可以关闭这个页面。</div></div>';
   }
 
   // ================================================================ events
@@ -3873,8 +4194,12 @@
     switch (action) {
       case 'nav': handleNav(el.dataset.page); break;
       case 'open-import': openImportModal(''); break;
+      case 'refresh-banners': await loadBanners(true); break;
       case 'check-update': openUpdateModal(); break;
-      case 'update-retry-check': await runUpdateCheck(); break;
+      case 'update-retry-check':
+        if (S.modal && S.modal.type === 'update') S.modal.checkRetryCount = 0;
+        await runUpdateCheck();
+        break;
       case 'update-source': switchUpdateSource(el.dataset.source); break;
       case 'update-download': await startUpdateDownload(); break;
       case 'update-apply': await applyUpdate(); break;
@@ -4078,6 +4403,9 @@
       // 如果上次选择的卡池不存在，回退到限定角色池
       if (!poolOf(S.selectedPool)) S.selectedPool = 1;
       render();
+      // 首页渲染完成后再请求卡池与启动自动更新检查，不阻塞首屏。
+      loadBanners();
+      startAutoUpdateCheck();
     } catch (err) {
       S.bootError = err;
       render();

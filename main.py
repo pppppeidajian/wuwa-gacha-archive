@@ -394,6 +394,7 @@ def run(argv: list[str] | None = None) -> int:
 
     server_thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True)
     server_thread.start()
+    ctx.start_background_tasks()
 
     profile_dir_holder: dict[str, str] = {}
     try:

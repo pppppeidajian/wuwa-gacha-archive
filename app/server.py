@@ -18,6 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import APP_NAME, APP_VERSION
+from .auto_update import AutoUpdateController
+from .banners import BannerError, BannerService
 from .official import OfficialImportError, fetch_official_records
 from .screenshot import ScreenshotError, parse_screenshot
 from .store import Store, StoreError
@@ -79,11 +81,15 @@ class AppContext:
         self.shutdown_event = threading.Event()
         # 更新安装时由服务端标记原因，主进程据此关闭旧的应用窗口再退出。
         self.shutdown_reason = ""
-        # 更新管理器只保存待安装版本与下载状态；只有用户点击检查时才访问 Gitee / GitHub。
+        # 更新管理器只保存待安装版本与下载状态；检查由启动自动调度或用户点击触发。
         self.update_manager = update_manager or UpdateManager(
             base_dir=self.web_dir.parent,
             data_dir=self.data_dir,
         )
+        self.auto_update = AutoUpdateController(self.update_manager, self.data_dir)
+        self.banners = BannerService(self.data_dir)
+        self._background_lock = threading.Lock()
+        self._background_started = False
         # 页面关闭后的自动退出：每个打开的界面页登记一个临时令牌，最后一个页面关闭后
         # 留一段极短宽限时间给刷新/跳转后的新页面重新登记，然后通知主进程退出。
         self.client_shutdown_grace = CLIENT_SHUTDOWN_GRACE_SECONDS
@@ -194,6 +200,19 @@ class AppContext:
                 return
             log.info("界面页面已全部关闭，本地服务即将退出。")
             self.shutdown_event.set()
+
+    def start_background_tasks(self) -> None:
+        """启动时预热卡池缓存，并按三天间隔启动自动更新检查。
+
+        只在本进程内执行一次；卡池读取与更新检查都在后台线程中完成，
+        不会阻塞本地服务启动或首页渲染。界面侧也会调用幂等接口作为兜底。
+        """
+        with self._background_lock:
+            if self._background_started:
+                return
+            self._background_started = True
+        self.banners.prefetch()
+        self.auto_update.start_if_due()
 
     def build_state(self, uid: str | None = None) -> dict:
         state = self.store.get_state(uid)
@@ -455,6 +474,22 @@ def make_handler(ctx: AppContext):
                 self._send_json(200, {"ok": True, "update": ctx.update_manager.status()})
                 return
 
+            if path == "/api/update/auto/start" and method == "POST":
+                self._read_json()
+                started = ctx.auto_update.start_if_due()
+                self._send_json(200, {"ok": True, "started": started, "auto": ctx.auto_update.status()})
+                return
+
+            if path == "/api/update/auto/status" and method == "GET":
+                self._send_json(200, {"ok": True, "auto": ctx.auto_update.status()})
+                return
+
+            if path == "/api/update/auto/ack" and method == "POST":
+                self._read_json()
+                cleared = ctx.auto_update.acknowledge_notice()
+                self._send_json(200, {"ok": True, "cleared": cleared, "auto": ctx.auto_update.status()})
+                return
+
             if path == "/api/update/check" and method == "POST":
                 body = self._read_json()
                 source = body.get("source") if isinstance(body, dict) else None
@@ -462,6 +497,8 @@ def make_handler(ctx: AppContext):
                     result = ctx.update_manager.check(source)
                 except UpdateError as exc:
                     raise ApiError(exc.status_code, exc.message, exc.code, exc.detail)
+                # 手动检查也已经确认了最新版本，刷新三天计时并撤销待展示的自动提示。
+                ctx.auto_update.record_check_success(result)
                 self._send_json(200, {"ok": True, "update": result})
                 return
 
@@ -508,11 +545,20 @@ def make_handler(ctx: AppContext):
                 self._send_json(200, {"ok": True})
                 return
 
+            if path == "/api/banners" and method == "GET":
+                force = str(params.get("refresh") or "").strip().lower() in {"1", "true", "yes", "force"}
+                try:
+                    result = ctx.banners.snapshot(force=force)
+                except BannerError as exc:
+                    raise ApiError(502, exc.message, exc.code, exc.detail)
+                self._send_json(200, {"ok": True, **result})
+                return
+
             if path == "/api/records" and method == "GET":
                 uid = (params.get("uid") or "").strip() or None
                 if not uid:
                     # 未指定则使用当前账号
-                    uid = ctx.store.get_state(None)["active_uid"]
+                    uid = ctx.store.active_uid()
                 result = ctx.store.get_records_page(
                     uid,
                     pool=self._int_param(params, "pool"),
@@ -527,7 +573,7 @@ def make_handler(ctx: AppContext):
             if path == "/api/screenshots" and method == "GET":
                 uid = (params.get("uid") or "").strip()
                 if not uid:
-                    uid = ctx.store.get_state(None)["active_uid"] or ""
+                    uid = ctx.store.active_uid() or ""
                 if not uid:
                     self._send_json(200, {"ok": True, "uid": None, "items": [], "total": 0, "pools": [], "imports": []})
                     return
@@ -694,7 +740,7 @@ def make_handler(ctx: AppContext):
                     raise ApiError(400, "请求内容格式不正确。", "bad_request")
                 uid = str(body.get("uid") or "").strip()
                 if not uid:
-                    uid = ctx.store.get_state(None)["active_uid"] or ""
+                    uid = ctx.store.active_uid() or ""
                 accounts = ctx.store.get_accounts()
                 by_uid = {a["uid"]: a for a in accounts}
                 filename = Path(str(body.get("filename") or "截图")).name[:200]

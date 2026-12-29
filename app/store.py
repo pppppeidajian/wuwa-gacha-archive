@@ -291,6 +291,11 @@ class Store:
         ).fetchone()
         return row["uid"] if row else None
 
+    def active_uid(self, uid: str | None = None) -> str | None:
+        """只解析当前账号，不触发完整的状态/统计计算。"""
+        with self._connect() as conn:
+            return self.resolve_active_uid(conn, uid)
+
     # -------------------------------------------------------------- records
     def load_records_by_pool(self, uid: str) -> dict[int, list[dict]]:
         result: dict[int, list[dict]] = {pid: [] for pid in POOL_ORDER}
